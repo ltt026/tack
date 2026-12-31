@@ -61,3 +61,38 @@ test('Siri endpoint parses in the saved time zone', async () => {
   await api('sync', { changes: [item('settings', { tz: 'Asia/Bangkok' })] });
   const r = await (await api('add', { text: 'call mom tomorrow 5pm #family' })).json(); assert.match(r.said, /^Added call mom, \d{4}-\d\d-\d\d at 17:00$/);
 });
+
+const boardApi = (id, token) => (p, b) => fetch(`${U}/api/b/${id}/${p}`, { method: 'POST', headers: { Authorization: 'Bearer ' + token }, body: JSON.stringify(b || {}) });
+const newBoard = async () => { const { id, token } = await (await api('boards', { do: 'new', name: 'Trip', tz: 'UTC' })).json(); return { id, token, call: boardApi(id, token) }; };
+test('boards: separate from the private list, and from each other', async () => {
+  await api('sync', { changes: [item('secret', { title: 'private thing' })] });
+  const a = await newBoard(), b = await newBoard();
+  await a.call('sync', { changes: [item('t1', { title: 'buy cups', to: 'Leo' })] });
+  const seen = await (await a.call('sync', { since: 0 })).text(); assert.match(seen, /buy cups/); assert.doesNotMatch(seen, /private thing/);
+  assert.doesNotMatch(await (await b.call('sync', { since: 0 })).text(), /buy cups/); assert.doesNotMatch(await (await api('sync', { since: 0 })).text(), /buy cups/);
+  assert.equal((await api('sync', {}, a.token)).status, 401); assert.equal((await api('boards', { do: 'delete', id: a.id }, a.token)).status, 401);
+  assert.equal((await boardApi(b.id, a.token)('sync')).status, 401); assert.equal((await boardApi(a.id, a.token.replace('.1.', '.2.'))('sync')).status, 401);
+  assert.equal((await a.call('pair')).status, 404); assert.equal((await a.call('add', { text: 'x' })).status, 404);
+});
+test('boards: bad data is dropped, not stored', async () => {
+  const a = await newBoard(), t = Date.now();
+  await a.call('sync', { changes: [item('x', { title: 'ok', due: '2027-13-45', time: '99:99', links: [{ u: 'javascript:alert(1)' }], evil: 1, pri: 9 }), item('bad id!', { title: 'no' }), item('board', { tz: 'Not/AZone' }, t + 5)] });
+  const { items } = await (await a.call('sync', { since: 0 })).json(); assert.deepEqual(items.find(i => i.id === 'x').v, { title: 'ok' }); assert.equal(items.length, 2); assert.equal(items.find(i => i.id === 'board').v.tz, 'UTC');
+  assert.equal((await a.call('sync', { changes: [item('y', { title: 'still works', due: '2030-01-01', time: '10:00' })] })).status, 200);
+});
+test('boards: a new link turns the old one off, deleting turns it off for good', async () => {
+  const a = await newBoard(), { token } = await (await api('boards', { do: 'relink', id: a.id })).json();
+  assert.equal((await a.call('sync')).status, 403); assert.equal((await boardApi(a.id, token)('sync')).status, 200);
+  await api('boards', { do: 'delete', id: a.id }); assert.equal((await boardApi(a.id, token)('sync')).status, 403); assert.equal((await api('boards', { do: 'relink', id: a.id })).status, 404);
+});
+test('boards: only the person assigned is reminded', async () => {
+  const a = await newBoard(), keys = { p256dh: ecdh.getPublicKey('base64url'), auth: auth.toString('base64url') };
+  await a.call('push/sub', { endpoint: 'http://127.0.0.1:8912/ok?leo', keys, who: 'leo' }); await a.call('push/sub', { endpoint: 'http://127.0.0.1:8912/ok?ana', keys, who: 'Ana' });
+  got.length = 0; const at = Math.ceil((Date.now() + 2500) / 6e4) * 6e4, d = new Date(at).toISOString();
+  await a.call('sync', { changes: [item('t1', { title: 'Bring ice', to: 'Leo', due: d.slice(0, 10), time: d.slice(11, 16) }), item('t2', { title: 'Nobody has this', due: d.slice(0, 10), time: d.slice(11, 16) })] });
+  await sleep(at - Date.now() + 4000); const g = got.filter(x => x.m.url); assert.equal(g.length, 1); assert.deepEqual([g[0].m.title, g[0].m.url, g[0].m.body], ['Bring ice', '/board?b=' + a.id, 'From Trip']);
+});
+test('a task that is too long is refused out loud', async () => {
+  const r = await (await api('sync', { changes: [item('huge', { title: 'h', notes: 'x'.repeat(210000) }), item('small', { title: 's' })] })).json();
+  assert.deepEqual(r.rejected, ['huge']); assert.ok(r.items.some(i => i.id === 'small'));
+});

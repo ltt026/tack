@@ -28,6 +28,7 @@ You host it yourself for free, and the language model is a small one running on 
 | **Follow-ups** | Finish something and get suggestions for what's next, added with one tap |
 | **People to chase** | Track who you're waiting on, when to nudge them, and draft the message |
 | **Research leads** | Suggested searches rather than links, because small models invent links |
+| **Shared boards** | Send a link, and your group can take, add and finish tasks with no account |
 | **Import** | Brings in Google Tasks, and exports a backup of everything |
 
 ## Typing tasks
@@ -45,6 +46,16 @@ You host it yourself for free, and the language model is a small one running on 
 Paste several lines to add several tasks. Click a chip above the box to undo what Tack understood.
 
 <div align="center"><img src="docs/iphone.png" alt="Tack on an iPhone in dark mode, showing what it understood while a task is being typed" width="300"></div>
+
+## Shared boards
+
+Open **Boards**, name one and send the link. Anyone who opens it types their name and starts taking tasks. Tasks with your name also show up in your own **Now** view, and you can move any task from your list onto a board.
+
+<div align="center"><img src="docs/board.png" alt="A shared board with three columns: up for grabs, in progress and done" width="860"></div>
+
+On a board, `buy ice @Leo friday` gives the task to Leo. People who choose **Remind me** are only reminded about tasks with their name on them.
+
+Anyone with the link can change or delete tasks on that board, so share it only with the group. They can't see your own list or other boards. **New link** turns the old one off.
 
 ## Set up
 
@@ -87,17 +98,21 @@ flowchart LR
 ```
 
 - **Phones don't run the model.** Asking for a plan marks the task. The next time Tack is open on the Mac, it runs the model and syncs the answer back.
-- **Edits merge field by field.** Change the title on one device and the date on another, and both survive.
+- **Edits merge field by field.** Change the title on one device and the date on another, and both survive. Steps merge one by one.
+- **Every board is stored apart.** Each has its own storage and its own signed link, so a board link can't open anything else.
 - **Times follow you.** A 5pm task stays 5pm when you change time zones.
 - **No framework build.** Plain JavaScript with Preact, plus one Durable Object that stores tasks in SQLite.
 
 | Path | What's there |
 |---|---|
 | `public/app.js` | Interface |
-| `public/store.js` | Offline storage and sync |
+| `public/sync.js`, `store.js` | Offline storage and sync |
+| `public/board.js` | The shared board page |
+| `public/boards.js` | Boards inside your own app |
 | `public/ai.js` | Prompts, model connection and request queue |
 | `public/core.js` | Dates, quick-add parsing, merging, reminder times |
 | `src/worker.js` | Server: sync, pairing, reminders |
+| `src/board.js` | Rules for what a board accepts |
 | `src/push.js` | Encrypted push notifications |
 
 ## Privacy
@@ -108,19 +123,19 @@ Tasks are stored in your Cloudflare account and on your linked devices. They are
 
 ## Shortcuts
 
-`n` new, `/` search, `j` `k` move, `x` complete, `t` tomorrow, `p` plan, `1` to `4` views, `Esc` close
+`n` new, `/` search, `j` `k` move, `x` complete, `t` tomorrow, `p` plan, `1` to `5` views, `Esc` close
 
 ## Development
 
 ```sh
 npm install
 npm run dev   # then open http://localhost:8787/#k=dev
-npm test      # about 3 minutes, because it waits for real reminders
+npm test      # about 5 minutes, because it waits for real reminders
 ```
 
 Run `./setup.sh` again to publish changes.
 
-**Status:** new. Screenshots show sample tasks and sample AI text. The tests cover sync, pairing, reminders and parsing against a local server. It hasn't had much use on real devices yet.
+**Status:** new. Screenshots show sample tasks and sample AI text. The tests cover sync, pairing, reminders, boards and parsing against a local server. It hasn't had much use on real devices yet.
 
 Known bugs and plans are in [TODO.md](TODO.md).
 

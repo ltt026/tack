@@ -1,10 +1,10 @@
 import { html, render, useState, useEffect, useRef } from './vendor/ui.js';
 import * as C from './core.js';
-import { items, put, settings, state, onChange, open as openDb, sync, link, api, uid, local, emit, dirty } from './store.js';
+import { items, put, settings, state, onChange, open as openDb, sync, link, api, uid, local, emit, dirty, tooBig } from './store.js';
+import { I, P, Text, Check, dayLabel, plural, copyText, isMobile, installed, subscribe } from './parts.js';
+import { boards, boardTasks, newBoard, boardAction, boardLink, sendTo, finishBoardTask, startBoards, joinPush } from './boards.js';
 import { ai, connect, start as startAi, want, pending, KINDS, fromSuggestion, BROWSER_MODEL } from './ai.js';
 
-const isMobile = /iPhone|iPad|Android/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-const installed = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
 const ui = { view: 'now', list: '', sel: '', q: '', toast: null, settings: false };
 const go = o => { Object.assign(ui, o); emit(); };
 const today = () => C.wall(Date.now(), settings().tz).date;
@@ -22,14 +22,14 @@ function add(text, skip, extra = {}) {
 function toggle(id) {
   const v = items.get(id).v;
   if (v.done) { put(id, { done: 0, wNext: 0 }); const c = v.rolled && items.get(v.rolled); if (c && !c.v.done) put(v.rolled, { del: 1 }); return; }
-  const ch = { done: Date.now() };
+  const ch = { done: Date.now() }; let back;
   if (v.rep) {
-    const due = C.nextDate(v.rep, v.due, today()), nid = `${id.split('~')[0]}~${due}`; // same id on every device, so no duplicates
-    const { done, rolled, next, msg, ...keep } = v; for (const k of KINDS) delete keep[k];
-    put(nid, { ...keep, due, del: 0, done: 0, steps: (v.steps || []).map(s => ({ ...s, d: 0 })), created: Date.now() }); ch.rolled = nid;
+    const r = back = C.roll(v, today()), nid = `${id.split('~')[0]}~${r.on}`; // same id on every device, so no duplicates
+    const { done, rolled, next, msg, ...keep } = v, { on, ...dates } = r; for (const k of KINDS) delete keep[k];
+    put(nid, { ...keep, ...dates, del: 0, done: 0, steps: C.steps(v).map(s => ({ ...s, d: 0 })), created: Date.now() }); ch.rolled = nid;
   } else if (settings().autoNext && !v.next) ch.wNext = Date.now();
   put(id, ch);
-  toast(v.rep ? `Done. Back ${when({ due: C.nextDate(v.rep, v.due, today()) })}` : 'Done', () => toggle(id));
+  toast(back ? `Done. Back ${dayName(back.on)}` : 'Done', () => toggle(id));
 }
 function remove(id) { put(id, { del: 1 }); if (ui.sel === id) ui.sel = ''; toast('Deleted', () => put(id, { del: 0 })); }
 function snooze(id, how) {
@@ -46,37 +46,25 @@ function accept(id, s) {
 const dismiss = (id, s) => put(id, { next: items.get(id).v.next.filter(x => x.id !== s.id) });
 
 // ---------- words ----------
-const D = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], M = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-function dayName(d) {
-  const n = C.daysBetween(today(), d); if (n === 0) return 'Today'; if (n === 1) return 'Tomorrow'; if (n === -1) return 'Yesterday';
-  if (n > 1 && n < 7) return D[C.dow(d)]; const [y, m, x] = d.split('-'); return `${+x} ${M[m - 1]}${y !== today().slice(0, 4) && Math.abs(n) > 180 ? ' ' + y : ''}`;
-}
+const dayName = d => dayLabel(d, today());
 const when = v => [v.due && dayName(v.due), v.time].filter(Boolean).join(' ') || (v.chase ? dayName(v.chase) : 'no date');
 const mins = n => n < 60 ? `${n} min` : `${Math.round(n / 30) / 2} h`;
-const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
-const copy = async (t, m = 'Copied') => { try { await navigator.clipboard.writeText(t); toast(m); } catch { prompt('Copy this', t); } };
+const copy = (t, m) => copyText(t, m, toast);
 
-// ---------- pieces ----------
-const I = ({ d }) => html`<svg viewBox="0 0 20 20" aria-hidden="true"><path d=${d} /></svg>`;
-const P = { gear: 'M4 6h7M15 6h1M4 14h1M9 14h7M13 4v4M7 12v4', x: 'M5 5l10 10M15 5L5 15', plus: 'M10 4v12M4 10h12', back: 'M12 4l-6 6 6 6' };
-
-/** Text box that keeps your typing safe while sync updates arrive. */
-function Text({ value, save, multi, ...p }) {
-  const [v, setV] = useState(value || ''), f = useRef(false), t = useRef(), ref = useRef(), last = useRef(value || '');
-  useEffect(() => { if (!f.current) { setV(value || ''); last.current = value || ''; } }, [value]);
-  useEffect(() => { if (multi && ref.current) { ref.current.style.height = 'auto'; ref.current.style.height = ref.current.scrollHeight + 'px'; } }, [v]);
-  const flush = x => { clearTimeout(t.current); if (x !== last.current) { last.current = x; save(x); } };
-  const on = { ...p, ref, value: v, onFocus: () => { f.current = true; }, onBlur: e => { f.current = false; flush(e.target.value); }, onInput: e => { const x = e.target.value; setV(x); clearTimeout(t.current); t.current = setTimeout(() => flush(x), 700); } };
-  return multi ? html`<textarea rows="1" ...${on}></textarea>` : html`<input ...${on} />`;
+function BoardRow({ it }) {
+  const { v, b } = it, t = today(), late = v.due && v.due < t;
+  return html`<li class=${`row p${v.pri || 0}`}><span class=${`t ${late ? 'late' : ''}`}>${v.due && v.due !== t ? dayName(v.due) : v.time || ''}</span>
+    <${Check} v=${v} onClick=${() => { const undo = finishBoardTask(it); toast('Done', undo); }} />
+    <a class="body" href=${boardLink(b.id)}><span class="ti">${v.title}</span><span class="sub"><span>${b.name}</span></span></a></li>`;
 }
-
 function Row({ it }) {
+  if (it.b) return html`<${BoardRow} it=${it} />`;
   const { id, v } = it, t = today(), late = !v.done && v.due && (v.due < t || (v.due === t && v.time && v.time < C.wall(Date.now(), settings().tz).time)), chase = !v.done && v.who && v.chase && !v.due;
-  const step = C.nextStep(v), st = v.steps || [], waiting = KINDS.some(k => v[k]);
+  const step = C.nextStep(v), st = C.steps(v), waiting = KINDS.some(k => v[k]);
   const time = v.done ? '' : ui.view === 'ahead' && !ui.q ? v.time || '' : v.due === t ? v.time || (ui.view === 'now' && !ui.q ? '' : 'Today') : v.due ? dayName(v.due) : chase && !(ui.view === 'now' && v.chase === t) ? dayName(v.chase) : '';
   return html`<li class=${`row ${ui.sel === id ? 'sel' : ''} ${v.done ? 'done' : ''} p${v.pri || 0}`} data-id=${id}>
     <span class=${`t ${late ? 'late' : ''} ${chase ? 'chase' : ''}`}>${time}</span>
-    <button class="chk" role="checkbox" aria-checked=${!!v.done} aria-label=${'Complete ' + v.title} onClick=${() => toggle(id)}><svg viewBox="0 0 20 20"><path d="M5 10.5l3.5 3.5L15 6.5" /></svg></button>
+    <${Check} v=${v} onClick=${() => toggle(id)} />
     <button class="body" onClick=${() => go({ sel: id, settings: false })}>
       <span class="ti">${chase && v.chase <= t ? html`<b>Nudge ${v.who}</b> ` : ''}${v.title}</span>
       ${!v.done && (step || v.list || v.rep || (v.who && !(chase && v.chase <= t)) || waiting || st.length > 0) && html`<span class="sub">
@@ -88,26 +76,31 @@ function Row({ it }) {
 }
 const Suggest = ({ id, v }) => html`<ul class="next">${v.next.map(s => html`<li key=${s.id}><button class="add" onClick=${() => accept(id, s)}><${I} d=${P.plus} /><span>${s.t}</span></button><button class="ic" aria-label="Dismiss" onClick=${() => dismiss(id, s)}><${I} d=${P.x} /></button></li>`)}</ul>`;
 
-const Group = ({ name, list, tone, more }) => list.length > 0 && html`<section><h2 class=${tone}>${name}<span>${more || list.length}</span></h2><ul class="rows">${list.map(it => html`<${Row} key=${it.id} it=${it} />`)}</ul></section>`;
+function Group({ name, list, tone, more }) {
+  const [cap, setCap] = useState(100); if (!list.length) return null; // long lists draw in parts, to stay quick
+  return html`<section><h2 class=${tone}>${name}<span>${more || list.length}</span></h2><ul class="rows">${list.slice(0, cap).map(it => html`<${Row} key=${it.id} it=${it} />`)}</ul>${list.length > cap && html`<button class="lnk more" onClick=${() => setCap(cap + 200)}>Show more</button>`}</section>`;
+}
 
 function groups() {
   const t = today(), all = tasks(), q = ui.q.toLowerCase(), inList = all.filter(i => !ui.list || i.v.list === ui.list);
   if (q) return [['Results', all.filter(i => (i.v.title + ' ' + (i.v.notes || '') + ' ' + (i.v.who || '') + ' #' + (i.v.list || '')).toLowerCase().includes(q)).sort((a, b) => !!a.v.done - !!b.v.done || C.byWhen(a, b)).slice(0, 80)]];
+  const mine = ui.list ? [] : boardTasks().sort(C.byWhen);
   const open = inList.filter(i => !i.v.done).sort(C.byWhen), recent = inList.filter(i => i.v.done && i.v.next?.length).sort((a, b) => b.v.done - a.v.done);
   if (ui.view === 'now') {
     const b = { late: [], today: [], chase: [], any: [] }; for (const i of open) b[C.bucket(i.v, t)]?.push(i);
     const now = Date.now(), any = b.any.sort((x, y) => C.score(y.v, now) - C.score(x.v, now));
-    return [['Overdue', b.late, 'late'], ['Today', b.today], ['Chase', b.chase, 'chase'], ['Follow up', recent.slice(0, 5)], [b.late.length + b.today.length ? 'If you have time' : 'Good to start', any.slice(0, 3), '', any.length > 3 ? `3 of ${any.length}` : ''],
+    return [['Overdue', b.late, 'late'], ['Today', b.today], ['Your part on boards', mine.filter(i => !i.v.due || i.v.due <= t).slice(0, 20)], ['Chase', b.chase, 'chase'], ['Follow up', recent.slice(0, 5)], [b.late.length + b.today.length ? 'If you have time' : 'Good to start', any.slice(0, 3), '', any.length > 3 ? `3 of ${any.length}` : ''],
       ['Just added', any.slice(3).filter(i => now - (i.v.created || 0) < 6e5).sort((x, y) => y.v.created - x.v.created)]];
   }
   if (ui.view === 'ahead') {
-    const by = {}; for (const i of open.filter(i => i.v.due && i.v.due > t)) (by[i.v.due] ||= []).push(i);
+    const by = {}; for (const i of [...open, ...mine].filter(i => i.v.due && i.v.due > t).sort(C.byWhen)) (by[i.v.due] ||= []).push(i);
     return [...Object.entries(by).map(([d, l]) => [dayName(d), l]), ['No date', open.filter(i => !i.v.due && !(i.v.who && i.v.chase))]];
   }
   if (ui.view === 'waiting') {
     const by = {}; for (const i of open.filter(i => i.v.who).sort((a, b) => (a.v.chase || '9').localeCompare(b.v.chase || '9'))) (by[i.v.who] ||= []).push(i);
     return Object.entries(by).map(([w, l]) => [w, l, 'chase']);
   }
+  if (ui.view === 'boards') return [];
   const by = {}; for (const i of inList.filter(i => i.v.done).sort((a, b) => b.v.done - a.v.done).slice(0, 200)) (by[dayName(C.wall(i.v.done, settings().tz).date)] ||= []).push(i);
   return Object.entries(by);
 }
@@ -132,7 +125,7 @@ function QuickAdd() {
 const AiButton = ({ id, k, v, children }) => v[k] ? html`<span class="dot">${ai.ready ? 'Working on it' : 'Waiting for your Mac'}</span>` : html`<button class="lnk" onClick=${() => want(id, k)}>${children}</button>`;
 
 function Detail({ it }) {
-  const { id, v } = it, set = o => put(id, o), st = v.steps || [], [step, setStep] = useState(''), [url, setUrl] = useState('');
+  const { id, v } = it, set = o => put(id, o), st = C.steps(v), [step, setStep] = useState(''), [url, setUrl] = useState('');
   const lists = [...new Set(tasks().map(i => i.v.list).filter(Boolean))].sort();
   const addStep = e => { e.preventDefault(); if (step.trim()) set({ steps: [...st, { id: uid().slice(0, 8), t: step.trim(), d: 0 }] }); setStep(''); };
   const addUrl = e => { e.preventDefault(); let u = url.trim(); if (!u) return; if (!/^https?:\/\//i.test(u)) u = 'https://' + u; try { new URL(u); set({ links: [...(v.links || []), { u }] }); setUrl(''); } catch { toast("That doesn't look like a link"); } };
@@ -140,6 +133,7 @@ function Detail({ it }) {
     <header><button class="ic" aria-label="Close" onClick=${() => go({ sel: '' })}><${I} d=${P.back} /></button><span class="sp"></span><button class="lnk bad" onClick=${() => remove(id)}>Delete</button><button class="btn" onClick=${() => { toggle(id); if (!v.done) go({ sel: '' }); }}>${v.done ? 'Reopen' : 'Complete'}</button></header>
     <div class="scroll">
       <${Text} multi class="title" aria-label="Title" value=${v.title} save=${x => x.trim() && set({ title: x.replace(/\n/g, ' ').trim() })} />
+      ${tooBig.has(id) && html`<p class="bad">Too long to sync, so it's only on this device. Shorten the notes to fix it.</p>`}
       ${v.from && html`<p class="hint">Follows from ${v.from}</p>`}
       ${!v.done && html`<div class="snz"><button onClick=${() => snooze(id, 'hour')}>In 1 hour</button><button onClick=${() => snooze(id, 'tonight')}>Tonight</button><button onClick=${() => snooze(id, 'tomorrow')}>Tomorrow</button><button onClick=${() => snooze(id, 'week')}>Next week</button></div>`}
       <div class="grid">
@@ -167,6 +161,7 @@ function Detail({ it }) {
       <form class="mini" onSubmit=${addUrl}><input value=${url} inputmode="url" placeholder="Save a link" aria-label="Save a link" onInput=${e => setUrl(e.target.value)} /></form>
       <p class="acts"><${AiButton} id=${id} k="wNext" v=${v}>What comes next?<//><${AiButton} id=${id} k="wLeads" v=${v}>Research leads<//>${v.who && html`<${AiButton} id=${id} k="wMsg" v=${v}>Write a nudge to ${v.who}<//>`}</p>
 
+      ${boards().length > 0 && !v.done && html`<h3>Share</h3><label class="line">Move to a board<select value="" onChange=${e => { const b = boards().find(x => x.id === e.target.value); if (!b) return; const undo = sendTo(b.id, id); go({ sel: '' }); toast(`Moved to ${b.name}`, undo); }}><option value="">Choose</option>${boards().map(b => html`<option value=${b.id}>${b.name}</option>`)}</select></label>`}
       <h3>Notes</h3>
       <${Text} multi class="notes" aria-label="Notes" placeholder="Anything worth keeping" value=${v.notes} save=${x => set({ notes: x })} />
     </div></aside>`;
@@ -174,19 +169,13 @@ function Detail({ it }) {
 
 // ---------- settings ----------
 async function enablePush() {
-  if (!('PushManager' in window)) return toast(isMobile && !installed ? 'First use Share, then Add to Home Screen, and open Tack from there' : "This browser can't receive reminders");
-  if (await Notification.requestPermission() !== 'granted') return toast('Notifications are blocked for Tack in your system or browser settings');
   try {
-    const reg = await navigator.serviceWorker.ready, { key } = await (await api('push/key')).json();
-    const raw = Uint8Array.from(atob(key.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
-    let s = await reg.pushManager.getSubscription();
-    if (s && s.options.applicationServerKey && btoa(String.fromCharCode(...new Uint8Array(s.options.applicationServerKey))) !== btoa(String.fromCharCode(...raw))) { await s.unsubscribe(); s = null; }
-    s ||= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: raw });
-    if (!(await api('push/sub', s.toJSON())).ok) throw 0;
-    local.set('push', 1); emit(); await api('push/test');
+    const { key } = await (await api('push/key')).json(), { sub, problem } = await subscribe(key); if (problem) return toast(problem);
+    if (!(await api('push/sub', sub.toJSON())).ok) throw 0;
+    local.set('push', 1); emit(); joinPush(true); await api('push/test');
   } catch { toast("Couldn't turn on reminders. Check your connection and try again."); }
 }
-async function disablePush() { const s = await (await navigator.serviceWorker.ready).pushManager.getSubscription(); if (s) { await api('push/unsub', { endpoint: s.endpoint }).catch(() => {}); await s.unsubscribe(); } local.set('push', 0); emit(); }
+async function disablePush() { const s = await (await navigator.serviceWorker.ready).pushManager.getSubscription(); if (s) { await api('push/unsub', { endpoint: s.endpoint }).catch(() => {}); await s.unsubscribe(); } local.set('push', 0); local.set('boardPush', {}); emit(); }
 
 function importFile(e) {
   const f = e.target.files[0]; if (!f) return; e.target.value = '';
@@ -262,26 +251,41 @@ function Link() {
     ${err && html`<p class="bad" role="alert">${err}</p>`}${isMobile && !installed && html`<p class="hint">For reminders, first tap Share, then Add to Home Screen, and link from the Home Screen app.</p>`}</main>`;
 }
 
+// ---------- boards ----------
+function Boards() {
+  const [name, setName] = useState(''), [busy, setBusy] = useState(false), all = boards(), me = settings().me || '';
+  const make = async e => { e.preventDefault(); if (!name.trim() || !me) return; setBusy(true); const b = await newBoard(name.trim()); setBusy(false); if (!b) return toast("Couldn't reach the server"); setName(''); share(b.id, name.trim()); };
+  const share = (id, title) => { const url = boardLink(id); if (isMobile && navigator.share) navigator.share({ title, url }).catch(() => {}); else copy(url, 'Link copied. Send it to your group.'); };
+  const act = async (b, what, ask, ok) => { if (!confirm(ask)) return; toast(await boardAction(b.id, what) ? ok : "Couldn't reach the server"); };
+  return html`<div class="boards">
+    <label class="line">Your name on boards<${Text} value=${me} placeholder="Add your name" maxlength="40" save=${x => put('settings', { me: x.trim().slice(0, 40) })} /></label>
+    ${all.map(b => html`<section key=${b.id}><a class="bname" href=${boardLink(b.id)}>${b.name}<span>${b.off ? 'Link is off' : `${b.open} open${b.mine ? `, ${b.mine} yours` : ''}`}</span></a>
+      <p class="acts"><button class="lnk" onClick=${() => share(b.id, b.name)}>${isMobile ? 'Share link' : 'Copy link'}</button><button class="lnk" onClick=${() => act(b, 'relink', `Turn off the current link to "${b.name}"? Everyone will need the new one.`, 'New link ready. Copy it to share.')}>New link</button><button class="lnk bad" onClick=${() => act(b, 'delete', `Delete "${b.name}" and its tasks for everyone? This can't be undone.`, 'Board deleted')}>Delete</button></p></section>`)}
+    <form class="mkb" onSubmit=${make}><input value=${name} maxlength="80" placeholder="New board name" aria-label="New board name" onInput=${e => setName(e.target.value)} /><button class="btn" disabled=${busy || !name.trim() || !me}>Create</button></form>
+    <p class="hint">${me ? 'Anyone with the link can see, add and change tasks on that board. They never see your own list.' : 'Add your name first, so your group knows who took what.'}</p>
+  </div>`;
+}
+
 // ---------- shell ----------
 function App() {
   const [, tick] = useState(0); useEffect(() => { const f = () => tick(n => n + 1), off = onChange(f), t = setInterval(f, 30000); return () => { off(); clearInterval(t); }; }, []);
   if (!state.key || state.pendingAuth) return html`<${Link} />`;
-  const all = tasks().filter(i => !i.v.done), t = today(), n = { now: all.filter(i => ['late', 'today', 'chase'].includes(C.bucket(i.v, t))).length, waiting: all.filter(i => i.v.who).length };
+  const all = tasks().filter(i => !i.v.done), t = today(), n = { now: all.filter(i => ['late', 'today', 'chase'].includes(C.bucket(i.v, t))).length + boardTasks().filter(i => i.v.due && i.v.due <= t).length, waiting: all.filter(i => i.v.who).length };
   const lists = Object.entries(all.reduce((o, i) => (i.v.list && (o[i.v.list] = (o[i.v.list] || 0) + 1), o), {})).sort();
   if (ui.list && !lists.some(l => l[0] === ui.list)) ui.list = '';
   const gs = groups(), empty = gs.every(g => !g[1].length), sel = ui.sel && items.get(ui.sel), wait = pending().length;
-  const status = ai.busy && ai.busy !== 'Connecting' ? ai.busy : state.status === 'offline' ? (dirty.size ? 'Offline, saved here' : 'Offline') : wait && !ai.ready ? `${plural(wait, 'request')} for your Mac` : '';
+  const status = tooBig.size ? `${plural(tooBig.size, 'task')} too long to sync` : ai.busy && ai.busy !== 'Connecting' ? ai.busy : state.status === 'offline' ? (dirty.size ? 'Offline, saved here' : 'Offline') : wait && !ai.ready ? `${plural(wait, 'request')} for your Mac` : '';
   return html`<div class=${`app ${sel || ui.settings ? 'has-pane' : ''}`}>
     <main>
-      <header class="top"><nav>${[['now', 'Now'], ['ahead', 'Ahead'], ['waiting', 'Waiting'], ['done', 'Done']].map(([k, l]) => html`<button aria-current=${ui.view === k && !ui.q ? 'page' : null} onClick=${() => go({ view: k, q: '' })}>${l}${n[k] ? html`<i>${n[k]}</i>` : ''}</button>`)}</nav>
+      <header class="top"><nav>${[['now', 'Now'], ['ahead', 'Ahead'], ['waiting', 'Waiting'], ['boards', 'Boards'], ['done', 'Done']].map(([k, l]) => html`<button aria-current=${ui.view === k && !ui.q ? 'page' : null} onClick=${() => go({ view: k, q: '' })}>${l}${n[k] ? html`<i>${n[k]}</i>` : ''}</button>`)}</nav>
         <button class="ic" aria-label="Settings" onClick=${() => go({ settings: !ui.settings, sel: '' })}><${I} d=${P.gear} /></button></header>
       <div class="bar"><input type="search" class="search" aria-label="Search" placeholder="Search" value=${ui.q} onInput=${e => go({ q: e.target.value })} onKeyDown=${e => { if (e.key === 'Escape') { go({ q: '' }); e.target.blur(); } }} />
         ${lists.length > 0 && html`<div class="lists">${lists.map(([l, c]) => html`<button aria-pressed=${ui.list === l} onClick=${() => go({ list: ui.list === l ? '' : l })}>#${l} <i>${c}</i></button>`)}</div>`}</div>
       <div class="scroll" id="main">
-        ${empty ? html`<div class="empty"><p>${ui.q ? 'No matches.' : EMPTY[ui.view][0]}</p><p>${ui.q ? 'Search looks at titles, notes, people and lists.' : EMPTY[ui.view][1]}</p></div>` : gs.map(([name, list, tone, more]) => html`<${Group} key=${name} name=${name} list=${list} tone=${tone} more=${more} />`)}
+        ${ui.view === 'boards' && !ui.q ? html`<${Boards} />` : empty ? html`<div class="empty"><p>${ui.q ? 'No matches.' : EMPTY[ui.view][0]}</p><p>${ui.q ? 'Search looks at titles, notes, people and lists.' : EMPTY[ui.view][1]}</p></div>` : gs.map(([name, list, tone, more]) => html`<${Group} key=${name} name=${name} list=${list} tone=${tone} more=${more} />`)}
         ${status && html`<p class="status" role="status">${status}</p>`}
       </div>
-      <${QuickAdd} />
+      ${ui.view !== 'boards' && html`<${QuickAdd} />`}
     </main>
     ${ui.settings ? html`<${Settings} />` : sel && !sel.v.del ? html`<${Detail} key=${ui.sel} it=${sel} />` : ''}
     ${ui.toast && html`<div class="toast" role="status">${ui.toast.msg}${ui.toast.undo && html`<button onClick=${() => { const u = ui.toast.undo; go({ toast: null }); u(); }}>Undo</button>`}</div>`}
@@ -291,7 +295,7 @@ function App() {
 addEventListener('keydown', e => {
   if (e.metaKey || e.ctrlKey || e.altKey || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
   const ids = [...document.querySelectorAll('.row')].map(r => r.dataset.id), i = ids.indexOf(ui.sel), k = e.key;
-  const act = { n: () => ui.focusAdd?.(), '/': () => document.querySelector('.search')?.focus(), j: () => ids.length && go({ sel: ids[Math.min(i + 1, ids.length - 1)] }), k: () => ids.length && go({ sel: ids[Math.max(i - 1, 0)] }), x: () => ui.sel && toggle(ui.sel), t: () => ui.sel && snooze(ui.sel, 'tomorrow'), p: () => ui.sel && want(ui.sel, 'wPlan'), Escape: () => go({ sel: '', settings: false }), 1: () => go({ view: 'now' }), 2: () => go({ view: 'ahead' }), 3: () => go({ view: 'waiting' }), 4: () => go({ view: 'done' }) }[k];
+  const act = { n: () => ui.focusAdd?.(), '/': () => document.querySelector('.search')?.focus(), j: () => ids.length && go({ sel: ids[Math.min(i + 1, ids.length - 1)] }), k: () => ids.length && go({ sel: ids[Math.max(i - 1, 0)] }), x: () => ui.sel && toggle(ui.sel), t: () => ui.sel && snooze(ui.sel, 'tomorrow'), p: () => ui.sel && want(ui.sel, 'wPlan'), Escape: () => go({ sel: '', settings: false }), 1: () => go({ view: 'now' }), 2: () => go({ view: 'ahead' }), 3: () => go({ view: 'waiting' }), 4: () => go({ view: 'boards' }), 5: () => go({ view: 'done' }) }[k];
   if (act) { e.preventDefault(); act(); }
 });
 
@@ -312,6 +316,6 @@ const route = () => {
   onChange(zone); zone();
   const badge = () => { const n = tasks().filter(i => ['late', 'today', 'chase'].includes(C.bucket(i.v, today()))).length; n ? navigator.setAppBadge?.(n)?.catch?.(() => {}) : navigator.clearAppBadge?.()?.catch?.(() => {}); };
   onChange(badge); badge(); addEventListener('hashchange', route);
-  if (!isMobile) startAi();
-  if ('serviceWorker' in navigator) { navigator.serviceWorker.register('/sw.js'); navigator.serviceWorker.addEventListener('message', e => { if (e.data.open !== undefined) go({ sel: e.data.open, view: 'now', settings: false }); }); }
+  startBoards(); if (!isMobile) startAi();
+  if ('serviceWorker' in navigator) { navigator.serviceWorker.register('/sw.js'); navigator.serviceWorker.addEventListener('message', e => { if (e.data.url) location.href = e.data.url; else if (e.data.open !== undefined) go({ sel: e.data.open, view: 'now', settings: false }); }); }
 })();

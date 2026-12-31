@@ -1,7 +1,7 @@
 // Local AI. Runs only on a device you connect (your Mac). Other devices leave a request
 // on the task (a "want" field) and the result reaches them through normal sync.
 import { items, put, settings, local, emit, onChange, uid } from './store.js';
-import { parse } from './core.js';
+import { parse, steps } from './core.js';
 
 export const BROWSER_MODEL = 'Qwen3.5-2B-q4f16_1-MLC';
 export const ai = { mode: local.get('ai', ''), url: local.get('aiUrl', 'http://localhost:1234'), model: local.get('aiModel', ''), models: [], ready: false, busy: '', note: '', progress: null };
@@ -9,14 +9,14 @@ const set = o => { Object.assign(ai, o); emit(); };
 
 const S = (props) => ({ type: 'object', properties: props, required: Object.keys(props), additionalProperties: false });
 const list = (min, max) => ({ type: 'array', items: { type: 'string' }, minItems: min, maxItems: max });
-const about = v => [`Task: ${v.title}`, v.notes && `Notes: ${v.notes.slice(0, 1200)}`, v.list && `List: ${v.list}`, v.due && `Due: ${v.due}`, v.who && `Waiting on: ${v.who}`, v.steps?.length && `Steps: ${v.steps.map(s => (s.d ? '[done] ' : '') + s.t).join('; ')}`].filter(Boolean).join('\n');
+const about = v => [`Task: ${v.title}`, v.notes && `Notes: ${v.notes.slice(0, 1200)}`, v.list && `List: ${v.list}`, v.due && `Due: ${v.due}`, v.who && `Waiting on: ${v.who}`, steps(v).length && `Steps: ${steps(v).map(s => (s.d ? '[done] ' : '') + s.t).join('; ')}`].filter(Boolean).join('\n');
 const clean = (a, v, max) => [...new Map((a || []).map(s => String(s).replace(/^\s*(?:[-*•]|\d+[.)]|step \d+:?)\s*/i, '').replace(/\.$/, '').trim().slice(0, 140)).filter(s => s && s.toLowerCase() !== v.title.toLowerCase()).map(s => [s.toLowerCase(), s])).values()].slice(0, max);
 
 const JOBS = {
   wPlan: {
     label: 'Drafting a plan', schema: S({ steps: list(1, 6), minutes: { type: 'integer' } }),
     ask: v => `Break this task into 2 to 5 short, physical next actions, in order. The first must be doable in under 5 minutes. Start each with a verb, under 10 words. Use only facts given; do not invent names, dates or links. If the task is already a single simple action, return just one step. Also estimate total minutes.\n\n${about(v)}`,
-    done: (v, r) => { const s = clean(r.steps, v, 6); return { ...(s.length > 1 ? { steps: [...(v.steps || []), ...s.map(t => ({ id: uid().slice(0, 8), t, d: 0 }))] } : {}), ...(r.minutes > 0 && r.minutes < 6000 ? { est: r.minutes } : {}) }; },
+    done: (v, r) => { const s = clean(r.steps, v, 6); return { ...(s.length > 1 ? { steps: [...steps(v), ...s.map(t => ({ id: uid().slice(0, 8), t, d: 0 }))] } : {}), ...(r.minutes > 0 && r.minutes < 6000 ? { est: r.minutes } : {}) }; },
   },
   wNext: {
     label: 'Finding follow-ups', schema: S({ next: list(0, 3) }),

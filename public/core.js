@@ -8,6 +8,7 @@ export const addMonths = (s, n) => {
   const [y, m, d] = s.split('-').map(Number), last = new Date(Date.UTC(y, m - 1 + n + 1, 0)).getUTCDate();
   return ymd(y, m + n, Math.min(d, last));
 };
+export const isDate = s => { const m = /^(\d{4})-(\d\d)-(\d\d)$/.exec(s || ''); return !!m && ymd(+m[1], +m[2], +m[3]) === s; };
 export const dow = s => new Date(s + 'T00:00:00Z').getUTCDay();
 export const daysBetween = (a, b) => Math.round((Date.parse(b + 'T00:00Z') - Date.parse(a + 'T00:00Z')) / 864e5);
 
@@ -19,24 +20,34 @@ export function wall(epoch, tz) {
 }
 export function epochOf(date, time, tz) {
   const want = Date.parse(`${date}T${time}:00Z`);
-  let t = want;
+  let t = want; if (Number.isNaN(want)) return NaN;
   for (let i = 0; i < 3; i++) { const w = wall(t, tz), diff = want - Date.parse(`${w.date}T${w.time}:00Z`); if (!diff) break; t += diff; }
   return t;
 }
 
 // ---------- repeats: d2, w1, wd (weekdays), m1, y1 ----------
-export function nextDate(rep, from, today) {
-  let d = from || today, i = 0; const n = +rep.slice(1) || 1, start = d;
+/** day = the day of the month it was first set for, so the 31st comes back after a short February. */
+export function nextDate(rep, from, today, day) {
+  let d = from || today, i = 0; const n = +rep.slice(1) || 1, start = d, sd = +d.slice(8), end = +addDays(addMonths(d.slice(0, 8) + '01', 1), -1).slice(8);
+  const want = day > sd && sd === end ? day : sd;
+  const months = k => { const first = addMonths(start.slice(0, 8) + '01', k), last = +addDays(addMonths(first, 1), -1).slice(8); return first.slice(0, 8) + pad(Math.min(want, last)); };
   do {
     i++;
     if (rep === 'wd') { do d = addDays(d, 1); while ([0, 6].includes(dow(d))); }
     else if (rep[0] === 'd') d = addDays(d, n);
     else if (rep[0] === 'w') d = addDays(d, 7 * n);
-    else if (rep[0] === 'm') d = addMonths(start, n * i);
-    else if (rep[0] === 'y') d = addMonths(start, 12 * n * i);
+    else if (rep[0] === 'm') d = months(n * i);
+    else if (rep[0] === 'y') d = months(12 * n * i);
     else return null;
   } while (d <= today && i < 5000);
   return d;
+}
+/** Dates for the next copy of a repeating task. The nudge date keeps its distance from the due date. */
+export function roll(v, today) {
+  const base = v.due || v.chase || today, next = nextDate(v.rep, base, today, v.day), sd = +base.slice(8);
+  const o = { due: v.due || !v.chase ? next : '', on: next, day: v.day > sd && +nextDate(v.rep, base, base, v.day).slice(8) !== sd ? v.day : /^[my]/.test(v.rep) ? Math.max(sd, +next.slice(8)) : 0 };
+  if (v.chase) { const c = v.due ? addDays(next, daysBetween(v.due, v.chase)) : next; o.chase = c < today ? next : c; }
+  return o;
 }
 export const repLabel = r => !r ? '' : r === 'wd' ? 'Weekdays' : (n => (n === 1 ? 'Every ' : `Every ${n} `) + { d: 'day', w: 'week', m: 'month', y: 'year' }[r[0]] + (n > 1 ? 's' : ''))(+r.slice(1) || 1);
 
@@ -50,7 +61,7 @@ const num = s => NUM[s.toLowerCase()] ?? +s;
 const dayIx = s => DAYS.findIndex(d => d.startsWith(s.slice(0, 3).toLowerCase()));
 
 /** Turn "email Sam the draft fri 5pm #work !!" into task fields. skip = kinds to leave as plain text. */
-export function parse(text, now = Date.now(), tz = 'UTC', skip = []) {
+export function parse(text, now = Date.now(), tz = 'UTC', skip = [], assign = false) {
   const { date: today, time: nowT } = wall(now, tz);
   const out = {}, kept = [];
   let s = ' ' + text.replace(/"([^"]*)"/g, (_, q) => (kept.push(q), `\u0001${kept.length - 1}\u0001`)).trim() + ' ';
@@ -63,6 +74,9 @@ export function parse(text, now = Date.now(), tz = 'UTC', skip = []) {
     }
     return false;
   };
+  // "weekly report" and "tuesday newsletter" are names, "report weekly" and "call mom friday about rent" are dates:
+  // after a date word there should be nothing, a time, or a joining word
+  const clear = m => { const r = s.slice(m.index + m[0].length).replace(/^(\s*((at|by|@)\s*\d{1,2}(:\d{2})?\s?([ap]\.?m\.?)?|\d{1,2}(:\d{2})?\s?[ap]\.?m\.?|\d{1,2}:\d{2}|noon)(?=[\s,.;]|$))+/i, '').trim(); return !r || /^([,.;:&-]|(about|with|w\/|at|for|to|and|or|before|after|re|in|from|then|by|on|until|via|if|because|starting|morning|afternoon|evening|night|noon)\b|today|tomorrow|next\s)/i.test(r); };
   const R = (src, f = 'i') => new RegExp(`\\s${src}(?=[\\s,.;]|$)`, f);
 
   while (eat('link', /\shttps?:\/\/\S+/i, m => { (out.links ||= []).push({ u: m[0].trim() }); }));
@@ -72,11 +86,11 @@ export function parse(text, now = Date.now(), tz = 'UTC', skip = []) {
   eat('nag', R('(?:nag(?: me)?|until done)'), () => { out.nag = 1; });
 
   // repeats
-  eat('rep', R('(?:every\\s?day|daily)'), () => { out.rep = 'd1'; })
-    || eat('rep', R('(?:every\\s+weekday|weekdays)'), () => { out.rep = 'wd'; })
+  eat('rep', R('(?:every\\s?day|daily)'), m => { if (/daily|everyday/i.test(m[0]) && !clear(m)) return false; out.rep = 'd1'; })
+    || eat('rep', R('(?:every\\s+weekday|weekdays)'), m => { if (!/every/i.test(m[0]) && !clear(m)) return false; out.rep = 'wd'; })
     || eat('rep', R('every\\s+' + DAYRE + 's?'), m => { out.rep = 'w1'; const i = dayIx(m[1]); out.due = i === dow(today) ? today : upcoming(i); })
     || eat('rep', R('every\\s+(?:(\\d+|other|two|three|four)\\s+)?(day|week|month|year)s?'), m => { out.rep = m[2][0].toLowerCase() + (!m[1] ? 1 : m[1].toLowerCase() === 'other' ? 2 : num(m[1])); })
-    || eat('rep', R('(weekly|monthly|yearly)'), m => { out.rep = m[1][0].toLowerCase() + 1; });
+    || eat('rep', R('(weekly|monthly|yearly)'), m => { if (!clear(m)) return false; out.rep = m[1][0].toLowerCase() + 1; });
 
   // relative time: "in 20 min", "in 2 hours"
   const rel = eat('due', R('in\\s+(\\d+|an?|one|two|three|four|five|ten)\\s*(m|mins?|minutes?|h|hrs?|hours?)'), m => {
@@ -95,7 +109,7 @@ export function parse(text, now = Date.now(), tz = 'UTC', skip = []) {
       || eat('time', R('(?:at\\s+)?noon'), () => { out.time = '12:00'; });
     const P = '(?:on\\s+|by\\s+|due\\s+)?';
     const abbr = { sun: 1, mon: 1, sat: 1, wed: 1, fri: 1, tue: 1, thu: 1 };
-    eat('due', R(P + '(\\d{4})-(\\d{1,2})-(\\d{1,2})'), m => { if (+m[2] > 12 || +m[3] > 31) return false; out.due = ymd(+m[1], +m[2], +m[3]); })
+    eat('due', R(P + '(\\d{4})-(\\d{1,2})-(\\d{1,2})'), m => { const d = `${m[1]}-${pad(m[2])}-${pad(m[3])}`; if (!isDate(d)) return false; out.due = d; })
       || eat('due', R(P + 'today'), () => { out.due = today; })
       || eat('due', R(P + 'tonight'), () => { out.due = today; out.time ||= '20:00'; })
       || eat('due', R(P + '(?:tomorrow|tmrw?|tmw)(?:\\s+(morning|afternoon|evening|night))?'), m => { out.due = addDays(today, 1); if (m[1]) out.time ||= { m: '09:00', a: '14:00', e: '18:00', n: '20:00' }[m[1][0].toLowerCase()]; })
@@ -104,18 +118,21 @@ export function parse(text, now = Date.now(), tz = 'UTC', skip = []) {
       || eat('due', R(P + MONRE + '\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:,?\\s+(20\\d{2}))?'), m => monthDay(m[1], m[2], m[3]))
       || eat('due', R(P + '(?:the\\s+)?(\\d{1,2})(?:st|nd|rd|th)?\\s+(?:of\\s+)?' + MONRE + '(?:\\s+(20\\d{2}))?'), m => monthDay(m[2], m[1], m[3]))
       || eat('due', R('((?:on|by|due|this|next)\\s+)?' + DAYRE), m => {
-        // bare "sat"/"sun"/"mon" mid-sentence is usually a word ("SAT prep"), so need a cue
-        const last = !s.slice(m.index + m[0].length).replace(/[\s,.;]/g, '');
-        if (!m[1] && abbr[m[2].toLowerCase()] && !last && !out.time) return false;
+        // short names are often ordinary words ("SAT prep", "the sun"), so they need a stronger cue
+        const first = !s.slice(0, m.index).trim(), short = abbr[m[2].toLowerCase()];
+        if (!m[1] && short && (/\b(the|a|an|my|your)$/i.test(s.slice(0, m.index).trimEnd()) || !(clear(m) && (out.time || !s.slice(m.index + m[0].length).replace(/[\s,.;]/g, ''))) && !(first && out.time && m[2] !== m[2].toUpperCase()))) return false;
+        if (!m[1] && !short && !first && !clear(m)) return false;
         out.due = upcoming(dayIx(m[2]), /next/i.test(m[1] || ''));
       });
     if (out.time && !out.due) out.due = out.time > nowT ? today : addDays(today, 1);
   }
   function monthDay(mon, d, y) {
-    const m = MONTHS.indexOf(mon.slice(0, 3).toLowerCase()) + 1; d = +d; if (!d || d > 31) return false;
-    const ty = +today.slice(0, 4); let r = ymd(+y || ty, m, d); if (!y && r < today) r = ymd(ty + 1, m, d); out.due = r;
+    const m = MONTHS.indexOf(mon.slice(0, 3).toLowerCase()) + 1, ty = +today.slice(0, 4);
+    for (let i = y ? +y : ty; i <= (y ? +y : ty + 8); i++) { const r = `${i}-${pad(m)}-${pad(d)}`; if (isDate(r) && (y || r >= today)) { out.due = r; return; } }
+    return false;
   }
   if (out.rep && !out.due) out.due = out.rep === 'wd' && [0, 6].includes(dow(today)) ? nextDate('wd', today, today) : today;
+  if (out.who && assign) { out.to = out.who; delete out.who; }
   if (out.who) { out.chase = out.due || addDays(today, 3); if (!out.time) delete out.due; }
   out.title = s.replace(/\u0001(\d+)\u0001/g, (_, i) => kept[i]).replace(/\s+/g, ' ').replace(/\s+([,.;])/g, '$1').trim();
   if (!out.title) out.title = out.links ? out.links[0].u.replace(/^https?:\/\/(www\.)?/, '').slice(0, 80) : text.trim();
@@ -127,10 +144,23 @@ export function merge(a, b) {
   if (!a) return { id: b.id, v: { ...b.v }, t: { ...b.t } };
   const r = { id: a.id, v: { ...a.v }, t: { ...a.t } };
   for (const k in b.t) {
-    const x = r.t[k] ?? -1, y = b.t[k];
-    if (y > x || (y === x && (JSON.stringify(b.v[k]) ?? '') > (JSON.stringify(r.v[k]) ?? ''))) { r.t[k] = y; r.v[k] = b.v[k]; }
+    const x = r.t[k] ?? -1, y = b.t[k], wins = y > x || (y === x && (JSON.stringify(b.v[k]) ?? '') > (JSON.stringify(r.v[k]) ?? ''));
+    if (k === 'steps' && Array.isArray(r.v.steps) && Array.isArray(b.v.steps)) { r.v.steps = wins ? joinSteps(b.v.steps, r.v.steps) : joinSteps(r.v.steps, b.v.steps); r.t[k] = Math.max(x, y); }
+    else if (wins) { r.t[k] = y; r.v[k] = b.v[k]; }
   }
   return r;
+}
+// Steps merge one by one: u = when that step last changed, x = removed.
+function joinSteps(a, b) {
+  const old = new Map(b.map(s => [s.id, s])), ids = new Set(a.map(s => s.id));
+  return [...a.map(s => { const o = old.get(s.id); return o && (o.u || 0) > (s.u || 0) ? o : s; }), ...b.filter(s => s.u && !ids.has(s.id))];
+}
+export const steps = v => (v.steps || []).filter(s => !s.x);
+/** Turn an edited list of visible steps into one that merges safely. */
+export function stampSteps(old = [], list, now) {
+  const was = new Map(old.map(s => [s.id, s])), keep = new Set(list.map(s => s.id));
+  return [...list.map(({ u, x, ...s }) => { const o = was.get(s.id); return o && !o.x && o.t === s.t && !!o.d === !!s.d ? o : { ...s, u: now }; }),
+    ...old.filter(s => !keep.has(s.id)).map(s => s.x ? s : { id: s.id, t: '', x: 1, u: now })];
 }
 
 // ---------- reminders ----------
@@ -144,9 +174,14 @@ export function alertTimes(v, s) {
     o.push(t); if (v.nag) for (const m of [15, 30, 60, 120]) o.push(t + m * 6e4);
   }
   if (v.who && v.chase && !s.digest) o.push(epochOf(v.chase, '09:00', s.tz));
-  return o.sort((a, b) => a - b);
+  return o.filter(Number.isFinite).sort((a, b) => a - b);
 }
-export const nextAlert = (v, s, fired, now) => alertTimes(v, s).find(t => t > fired && t > now - 6e5) ?? null;
+export function nextAlert(v, s, fired, now) {
+  const all = alertTimes(v, s), ok = t => t > fired && t > now - 6e5;
+  // the early reminder was already in the past when it was set: remind at the due time instead
+  if (all.length && v.rem > 0 && v.due && v.time) { const due = epochOf(v.due, v.time, s.tz), early = due - v.rem * 6e4; if (early > fired && !ok(early) && ok(due)) return Math.min(due, all.find(ok) ?? Infinity); }
+  return all.find(ok) ?? null;
+}
 
 /** Bucket for the Now view, or null if it can wait. */
 export function bucket(v, today) {
@@ -155,10 +190,10 @@ export function bucket(v, today) {
   if (v.due) return v.due < today ? 'late' : v.due === today ? 'today' : null;
   return 'any';
 }
-export const nextStep = v => (v.steps || []).find(s => !s.d)?.t;
+export const nextStep = v => steps(v).find(s => !s.d)?.t;
 /** Higher = better pick when nothing is due. */
 export function score(v, now) {
-  const st = v.steps || [], begun = st.some(s => s.d);
+  const st = steps(v), begun = st.some(s => s.d);
   return (v.pri || 0) * 10 + (begun ? 12 : 0) + (st.length ? 3 : 0) + (v.est && v.est <= 15 ? 4 : 0) + Math.min(10, (now - (v.created || now)) / 864e5 / 3);
 }
 export const byWhen = (a, b) => (a.v.due || '9').localeCompare(b.v.due || '9') || (a.v.time || '99').localeCompare(b.v.time || '99') || (b.v.pri || 0) - (a.v.pri || 0) || (a.v.created || 0) - (b.v.created || 0);

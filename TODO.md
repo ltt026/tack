@@ -10,18 +10,10 @@ A daily review adds to this file. Tick things off, reorder or reword them freely
 
 Each one was reproduced against the current code.
 
-- [ ] **Very long notes never sync, with no warning.** Over about 200,000 characters, the server skips the task but the app shows it as synced. Return the rejected ids from `apply()` in `worker.js` and say so in the app. (S)
-- [ ] **A large backlog blocks all syncing.** If waiting changes add up to more than 2 MB, the server refuses them and the app retries the same batch forever, small tasks included. Split batches by size in `sync()` in `store.js`. (S)
-- [ ] **A reminder set too late never fires.** A task due in 2 hours with "1 day before" gets no alert at all. In `nextAlert()` in `core.js`, fall back to the due time when the early alert has passed. (S)
-- [ ] **Ticking different steps on two devices loses one.** Steps are saved as a single field, so the newest list wins. Merge steps by their id. (M)
-- [ ] **Monthly repeats drift.** A task on the 31st moves to 28 Feb, then stays on the 28th. Remember the original day. (S)
-- [ ] **Repeating tasks keep an old nudge date.** The next copy shows up under Chase straight away. Move `chase` along with `due` in `toggle()` in `app.js`. (S)
-- [ ] **Quick add reads ordinary words as dates.** "write weekly report" becomes a weekly task called "write report", and "email tuesday newsletter" loses "tuesday". Only accept these at the end of the text or after a cue such as "every" or "on". (M)
-- [ ] **"feb 30" becomes 2 March.** Reject days that don't exist. (S)
+None known right now.
 
 ## Speed and efficiency
 
-- [ ] **Long lists redraw slowly.** With 3,000 undated tasks, every change redraws the whole list in about 370 ms on a test machine. Show the first 100 with a "show more" button, and skip rows that didn't change. (M)
 - [ ] Pasting many lines asks the model for a plan for each longer one. Plan pasted tasks only when opened or asked. (S)
 - [ ] Deleted and finished tasks are kept forever and load on every start. Archive old ones on the server, load them only in Done and search. (M)
 - [ ] The pending-AI check scans every task on each change. Keep a small set of waiting ids. (S)
@@ -35,10 +27,10 @@ Each one was reproduced against the current code.
 
 ## Sharing
 
-Not decided yet. The two routes can both exist.
-
-- [ ] **Shared boards inside Tack.** A list gets its own link. Anyone with the link can add, claim and finish tasks, with no account. Each board is stored separately with its own key, so the link never reaches private tasks. Needs: assign to a person, who did what, turn off a link. (L)
 - [ ] **Send to a board the group already uses,** such as Trello, Notion, Linear or GitHub Issues. One way first: push a task and keep its link. The access token stays on the server. (M for each)
+- [ ] Turn a whole list into a board in one step (S)
+- [ ] Per-person access on a board, so one person can be removed without a new link for everyone (M)
+- [ ] Repeating tasks on boards, for chores (M)
 - [ ] Share one task as text through the phone's share menu. (S)
 
 ## Features
@@ -46,7 +38,7 @@ Not decided yet. The two routes can both exist.
 - [ ] "Nudged, ask again in 3 days" button on tasks you're waiting on (S)
 - [ ] More quick-add dates, like `3/15` and `end of month` (S)
 - [ ] Reorder tasks and steps by dragging (M)
-- [ ] Show calendar events beside today's tasks (L)
+- [ ] Google account: show today's Google Calendar events beside tasks, or sync with Google Tasks. Not decided yet (L)
 - [ ] Choose the repeat day for monthly tasks, such as "last Friday" (M)
 
 ## Checks
@@ -62,4 +54,14 @@ Nothing yet.
 
 ## Done
 
-Nothing yet.
+2026-12-31
+- [x] Tasks too long to sync now say so, instead of looking synced
+- [x] A large backlog syncs in smaller batches instead of getting stuck
+- [x] A "1 day before" reminder set too late falls back to the due time
+- [x] Ticking different steps on two devices keeps both
+- [x] Monthly repeats on the 31st return to the 31st
+- [x] Repeating tasks move their nudge date along
+- [x] Quick add leaves "weekly report" and "tuesday newsletter" alone
+- [x] "feb 30" is no longer read as a date
+- [x] Long lists draw 100 tasks at a time
+- [x] Shared boards

@@ -48,3 +48,33 @@ test('merge: per field, order independent', () => {
   const a = { id: '1', v: { title: 'a', pri: 1 }, t: { title: 5, pri: 9 } }, b = { id: '1', v: { title: 'b', pri: 2, due: 'x' }, t: { title: 7, pri: 3, due: 1 } };
   assert.deepEqual(C.merge(a, b).v, { title: 'b', pri: 1, due: 'x' }); assert.deepEqual(C.merge(b, a).v, { title: 'b', pri: 1, due: 'x' });
 });
+
+const none = t => [t, { title: t }];
+for (const [t, want] of [none('write weekly report'), none('prep daily standup notes'), none('email tuesday newsletter'), none('buy hat for the sun'), none('pay rent feb 30'), none('SAT prep'),
+  ['write report weekly', { title: 'write report', rep: 'w1', due: '2026-12-30' }], ['take pills daily 8am', { title: 'take pills', rep: 'd1', due: '2026-12-31', time: '08:00' }],
+  ['call mom friday about rent', { title: 'call mom about rent', due: '2027-01-01' }], ['friday call mom', { title: 'call mom', due: '2027-01-01' }], ['fri 5pm call mom', { title: 'call mom', due: '2027-01-01', time: '17:00' }],
+  ['lunch w/ Al fri 12:30', { title: 'lunch w/ Al', due: '2027-01-01', time: '12:30' }], ['leap day feb 29', { title: 'leap day', due: '2028-02-29' }], ['SAT prep 5pm', { title: 'SAT prep', due: '2026-12-31', time: '17:00' }]]) test('words, not dates: ' + t, () => assert.deepEqual(p(t), want));
+test('on a board, @name assigns and keeps the date', () => assert.deepEqual(C.parse('buy cups @Leo friday', now, tz, [], true), { title: 'buy cups', to: 'Leo', due: '2027-01-01' }));
+test('monthly on the 31st comes back to the 31st', () => {
+  let v = { rep: 'm1', due: '2027-01-31' }; const seen = [];
+  for (let i = 0; i < 4; i++) { const r = C.roll(v, v.due); v = { ...v, ...r }; seen.push(r.due); }
+  assert.deepEqual(seen, ['2027-02-28', '2027-03-31', '2027-04-30', '2027-05-31']);
+  assert.equal(C.roll({ rep: 'm1', due: '2027-02-14', day: 31 }, '2027-02-14').due, '2027-03-14'); // moved by hand
+  assert.equal(C.roll({ rep: 'm1', due: '2027-01-15' }, '2027-01-15').due, '2027-02-15');
+});
+test('a repeat moves its nudge date', () => {
+  assert.equal(C.roll({ rep: 'w1', due: '2027-01-08', chase: '2027-01-06' }, '2027-01-08').chase, '2027-01-13');
+  assert.equal(C.roll({ rep: 'w1', due: '2027-01-08', chase: '2020-01-01' }, '2027-01-08').chase, '2027-01-15');
+  const r = C.roll({ rep: 'w1', chase: '2027-01-08' }, '2027-01-08'); assert.deepEqual([r.due, r.chase], ['', '2027-01-15']);
+});
+test('a reminder set too late falls back to the due time', () => {
+  const s = { tz: 'UTC', digest: '08:00' }, n = Date.parse('2027-01-10T12:00Z'), v = { title: 'x', due: '2027-01-10', time: '14:00', rem: 1440 };
+  assert.equal(C.nextAlert(v, s, 0, n), Date.parse('2027-01-10T14:00Z')); assert.equal(C.nextAlert(v, s, Date.parse('2027-01-09T14:00Z') + 500, n), null);
+  assert.equal(C.nextAlert({ ...v, due: 'garbage' }, s, 0, n), null);
+});
+test('ticking, adding and removing steps on two devices keeps every change', () => {
+  const mk = (old, l, t) => ({ id: 'x', v: { steps: C.stampSteps(old, l, t) }, t: { steps: t } }), S0 = [{ id: 'a', t: 'a', d: 0 }, { id: 'b', t: 'b', d: 0 }, { id: 'c', t: 'c', d: 0 }];
+  const base = { id: 'x', v: { steps: S0 }, t: { steps: 1 } };
+  const one = C.merge(base, mk(S0, [{ ...S0[0], d: 1 }, S0[1]], 5)), two = C.merge(base, mk(S0, [S0[0], { ...S0[1], d: 1 }, S0[2], { id: 'n', t: 'new', d: 0 }], 6));
+  for (const m of [C.merge(one, two), C.merge(two, one)]) assert.deepEqual(C.steps(m.v).map(s => s.id + s.d).sort(), ['a1', 'b1', 'n0']);
+});
