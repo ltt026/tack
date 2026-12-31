@@ -12,6 +12,17 @@ Each one was reproduced against the current code.
 
 None known right now.
 
+## Before v1.0.0
+
+The first production release: a GitHub release tagged `v1.0.0`. The automatic Mac build, tagged `mac`, doesn't count. [doitAll](https://github.com/ltt026/doitAll) waits for this release before it connects to Tack.
+
+- [ ] **Each device has its own key.** See "Remove one lost device" under Safety. Other apps get a key the same way, so one can be removed without touching the rest
+- [ ] **A stable way for other apps to use tasks.** `/api/add` can already add one. Add reading open tasks, optionally for one list, and finishing a task by id. Keep `/api/sync` for Tack itself, so it can still change (M)
+- [ ] Describe those calls in `docs/API.md`, with a version in the address and a promise not to break it (S)
+- [ ] Tests for those calls: wrong key, removed key, finishing the same task twice, and finishing a repeating task (S)
+- [ ] Finish "Run on a real iPhone, iPad and live Cloudflare" and "Connect a real Google account" under Checks
+- [ ] Tag `v1.0.0` and list what changed (S)
+
 ## Speed and efficiency
 
 - [ ] **Very long lists are still a bit slow.** Drawing 100 tasks at a time cut a change with 3,000 tasks from about 370 to 180 ms on a test machine. Find what takes the rest; working out today's date once per redraw is a good first try. (S)
