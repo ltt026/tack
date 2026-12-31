@@ -1,0 +1,5 @@
+node_modules
+.wrangler
+.sync-key
+.dev.vars
+public/vendor/web-llm.js

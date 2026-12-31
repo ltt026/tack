@@ -1,0 +1,317 @@
+import { html, render, useState, useEffect, useRef } from './vendor/ui.js';
+import * as C from './core.js';
+import { items, put, settings, state, onChange, open as openDb, sync, link, api, uid, local, emit, dirty } from './store.js';
+import { ai, connect, start as startAi, want, pending, KINDS, fromSuggestion, BROWSER_MODEL } from './ai.js';
+
+const isMobile = /iPhone|iPad|Android/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const installed = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+const ui = { view: 'now', list: '', sel: '', q: '', toast: null, settings: false };
+const go = o => { Object.assign(ui, o); emit(); };
+const today = () => C.wall(Date.now(), settings().tz).date;
+const tasks = () => [...items.values()].filter(i => i.id !== 'settings' && !i.v.del && i.v.title);
+let toastT;
+const toast = (msg, undo) => { clearTimeout(toastT); go({ toast: { msg, undo } }); toastT = setTimeout(() => go({ toast: null }), 6000); };
+
+// ---------- actions ----------
+function add(text, skip, extra = {}) {
+  const v = { ...C.parse(text, Date.now(), settings().tz, skip), created: Date.now(), ...extra };
+  if (ui.list && !v.list) v.list = ui.list;
+  if (settings().autoPlan && !v.rep && !v.steps && v.title.split(/\s+/).length > 3) v.wPlan = Date.now();
+  const id = uid(); put(id, v); return id;
+}
+function toggle(id) {
+  const v = items.get(id).v;
+  if (v.done) { put(id, { done: 0, wNext: 0 }); const c = v.rolled && items.get(v.rolled); if (c && !c.v.done) put(v.rolled, { del: 1 }); return; }
+  const ch = { done: Date.now() };
+  if (v.rep) {
+    const due = C.nextDate(v.rep, v.due, today()), nid = `${id.split('~')[0]}~${due}`; // same id on every device, so no duplicates
+    const { done, rolled, next, msg, ...keep } = v; for (const k of KINDS) delete keep[k];
+    put(nid, { ...keep, due, del: 0, done: 0, steps: (v.steps || []).map(s => ({ ...s, d: 0 })), created: Date.now() }); ch.rolled = nid;
+  } else if (settings().autoNext && !v.next) ch.wNext = Date.now();
+  put(id, ch);
+  toast(v.rep ? `Done. Back ${when({ due: C.nextDate(v.rep, v.due, today()) })}` : 'Done', () => toggle(id));
+}
+function remove(id) { put(id, { del: 1 }); if (ui.sel === id) ui.sel = ''; toast('Deleted', () => put(id, { del: 0 })); }
+function snooze(id, how) {
+  const v = items.get(id).v, tz = settings().tz, t = today();
+  if (how === 'hour') { const w = C.wall(Date.now() + 36e5, tz); put(id, { due: w.date, time: w.time, rem: 0 }); }
+  else if (how === 'tonight') put(id, { due: t, time: '20:00', rem: 0 });
+  else put(id, { [v.who && v.chase && !v.due ? 'chase' : 'due']: how === 'tomorrow' ? C.addDays(t, 1) : C.addDays(t, (8 - C.dow(t)) % 7 || 7) });
+  toast('Moved to ' + when(items.get(id).v), () => put(id, { due: v.due || '', time: v.time || '', chase: v.chase || '', rem: v.rem || 0 }));
+}
+function accept(id, s) {
+  const v = items.get(id).v; put(id, { next: v.next.filter(x => x.id !== s.id) });
+  put(uid(), { ...fromSuggestion(s.t), created: Date.now(), from: v.title, ...(v.list ? { list: v.list } : {}) });
+}
+const dismiss = (id, s) => put(id, { next: items.get(id).v.next.filter(x => x.id !== s.id) });
+
+// ---------- words ----------
+const D = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], M = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+function dayName(d) {
+  const n = C.daysBetween(today(), d); if (n === 0) return 'Today'; if (n === 1) return 'Tomorrow'; if (n === -1) return 'Yesterday';
+  if (n > 1 && n < 7) return D[C.dow(d)]; const [y, m, x] = d.split('-'); return `${+x} ${M[m - 1]}${y !== today().slice(0, 4) && Math.abs(n) > 180 ? ' ' + y : ''}`;
+}
+const when = v => [v.due && dayName(v.due), v.time].filter(Boolean).join(' ') || (v.chase ? dayName(v.chase) : 'no date');
+const mins = n => n < 60 ? `${n} min` : `${Math.round(n / 30) / 2} h`;
+const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+const copy = async (t, m = 'Copied') => { try { await navigator.clipboard.writeText(t); toast(m); } catch { prompt('Copy this', t); } };
+
+// ---------- pieces ----------
+const I = ({ d }) => html`<svg viewBox="0 0 20 20" aria-hidden="true"><path d=${d} /></svg>`;
+const P = { gear: 'M4 6h7M15 6h1M4 14h1M9 14h7M13 4v4M7 12v4', x: 'M5 5l10 10M15 5L5 15', plus: 'M10 4v12M4 10h12', back: 'M12 4l-6 6 6 6' };
+
+/** Text box that keeps your typing safe while sync updates arrive. */
+function Text({ value, save, multi, ...p }) {
+  const [v, setV] = useState(value || ''), f = useRef(false), t = useRef(), ref = useRef(), last = useRef(value || '');
+  useEffect(() => { if (!f.current) { setV(value || ''); last.current = value || ''; } }, [value]);
+  useEffect(() => { if (multi && ref.current) { ref.current.style.height = 'auto'; ref.current.style.height = ref.current.scrollHeight + 'px'; } }, [v]);
+  const flush = x => { clearTimeout(t.current); if (x !== last.current) { last.current = x; save(x); } };
+  const on = { ...p, ref, value: v, onFocus: () => { f.current = true; }, onBlur: e => { f.current = false; flush(e.target.value); }, onInput: e => { const x = e.target.value; setV(x); clearTimeout(t.current); t.current = setTimeout(() => flush(x), 700); } };
+  return multi ? html`<textarea rows="1" ...${on}></textarea>` : html`<input ...${on} />`;
+}
+
+function Row({ it }) {
+  const { id, v } = it, t = today(), late = !v.done && v.due && (v.due < t || (v.due === t && v.time && v.time < C.wall(Date.now(), settings().tz).time)), chase = !v.done && v.who && v.chase && !v.due;
+  const step = C.nextStep(v), st = v.steps || [], waiting = KINDS.some(k => v[k]);
+  const time = v.done ? '' : ui.view === 'ahead' && !ui.q ? v.time || '' : v.due === t ? v.time || (ui.view === 'now' && !ui.q ? '' : 'Today') : v.due ? dayName(v.due) : chase && !(ui.view === 'now' && v.chase === t) ? dayName(v.chase) : '';
+  return html`<li class=${`row ${ui.sel === id ? 'sel' : ''} ${v.done ? 'done' : ''} p${v.pri || 0}`} data-id=${id}>
+    <span class=${`t ${late ? 'late' : ''} ${chase ? 'chase' : ''}`}>${time}</span>
+    <button class="chk" role="checkbox" aria-checked=${!!v.done} aria-label=${'Complete ' + v.title} onClick=${() => toggle(id)}><svg viewBox="0 0 20 20"><path d="M5 10.5l3.5 3.5L15 6.5" /></svg></button>
+    <button class="body" onClick=${() => go({ sel: id, settings: false })}>
+      <span class="ti">${chase && v.chase <= t ? html`<b>Nudge ${v.who}</b> ` : ''}${v.title}</span>
+      ${!v.done && (step || v.list || v.rep || (v.who && !(chase && v.chase <= t)) || waiting || st.length > 0) && html`<span class="sub">
+        ${step && html`<span class="step">${step}</span>`}${st.length > 0 && html`<span>${st.filter(s => s.d).length}/${st.length}</span>`}
+        ${v.who && !(chase && v.chase <= t) && html`<span class="chase">${v.who}</span>`}${v.rep && html`<span>${C.repLabel(v.rep)}</span>`}${v.list && !ui.list && html`<span>#${v.list}</span>`}${waiting && html`<span class="dot">planning</span>`}
+      </span>`}
+    </button>
+  </li>${v.next?.length > 0 && html`<li class="sug"><${Suggest} id=${id} v=${v} /></li>`}`;
+}
+const Suggest = ({ id, v }) => html`<ul class="next">${v.next.map(s => html`<li key=${s.id}><button class="add" onClick=${() => accept(id, s)}><${I} d=${P.plus} /><span>${s.t}</span></button><button class="ic" aria-label="Dismiss" onClick=${() => dismiss(id, s)}><${I} d=${P.x} /></button></li>`)}</ul>`;
+
+const Group = ({ name, list, tone, more }) => list.length > 0 && html`<section><h2 class=${tone}>${name}<span>${more || list.length}</span></h2><ul class="rows">${list.map(it => html`<${Row} key=${it.id} it=${it} />`)}</ul></section>`;
+
+function groups() {
+  const t = today(), all = tasks(), q = ui.q.toLowerCase(), inList = all.filter(i => !ui.list || i.v.list === ui.list);
+  if (q) return [['Results', all.filter(i => (i.v.title + ' ' + (i.v.notes || '') + ' ' + (i.v.who || '') + ' #' + (i.v.list || '')).toLowerCase().includes(q)).sort((a, b) => !!a.v.done - !!b.v.done || C.byWhen(a, b)).slice(0, 80)]];
+  const open = inList.filter(i => !i.v.done).sort(C.byWhen), recent = inList.filter(i => i.v.done && i.v.next?.length).sort((a, b) => b.v.done - a.v.done);
+  if (ui.view === 'now') {
+    const b = { late: [], today: [], chase: [], any: [] }; for (const i of open) b[C.bucket(i.v, t)]?.push(i);
+    const now = Date.now(), any = b.any.sort((x, y) => C.score(y.v, now) - C.score(x.v, now));
+    return [['Overdue', b.late, 'late'], ['Today', b.today], ['Chase', b.chase, 'chase'], ['Follow up', recent.slice(0, 5)], [b.late.length + b.today.length ? 'If you have time' : 'Good to start', any.slice(0, 3), '', any.length > 3 ? `3 of ${any.length}` : ''],
+      ['Just added', any.slice(3).filter(i => now - (i.v.created || 0) < 6e5).sort((x, y) => y.v.created - x.v.created)]];
+  }
+  if (ui.view === 'ahead') {
+    const by = {}; for (const i of open.filter(i => i.v.due && i.v.due > t)) (by[i.v.due] ||= []).push(i);
+    return [...Object.entries(by).map(([d, l]) => [dayName(d), l]), ['No date', open.filter(i => !i.v.due && !(i.v.who && i.v.chase))]];
+  }
+  if (ui.view === 'waiting') {
+    const by = {}; for (const i of open.filter(i => i.v.who).sort((a, b) => (a.v.chase || '9').localeCompare(b.v.chase || '9'))) (by[i.v.who] ||= []).push(i);
+    return Object.entries(by).map(([w, l]) => [w, l, 'chase']);
+  }
+  const by = {}; for (const i of inList.filter(i => i.v.done).sort((a, b) => b.v.done - a.v.done).slice(0, 200)) (by[dayName(C.wall(i.v.done, settings().tz).date)] ||= []).push(i);
+  return Object.entries(by);
+}
+const EMPTY = { now: ["You're clear.", 'Add something below, or look at what’s ahead.'], ahead: ['Nothing scheduled.', 'Try "dentist next tuesday 3pm".'], waiting: ['Not waiting on anyone.', 'Type "contract @Priya friday" to be told to chase it.'], done: ['Nothing finished yet.', 'Completed tasks and their follow-ups land here.'] };
+
+function QuickAdd() {
+  const [s, setS] = useState(''), [skip, setSkip] = useState([]), ref = useRef();
+  useEffect(() => { ui.focusAdd = () => ref.current?.focus(); }, []);
+  const v = s.trim() ? C.parse(s, Date.now(), settings().tz, skip) : null;
+  const chips = v ? [v.due && ['due', dayName(v.due)], v.time && ['time', v.time], v.rep && ['rep', C.repLabel(v.rep)], v.who && ['who', `${v.who}, nudge ${dayName(v.chase)}`], v.list && ['list', '#' + v.list], v.pri && ['pri', '!'.repeat(v.pri)], v.nag && ['nag', 'until done'], v.links && ['link', plural(v.links.length, 'link')]].filter(Boolean) : [];
+  const submit = e => { e.preventDefault(); if (!s.trim()) return; const id = add(s, skip), nv = items.get(id).v; if (ui.view === 'now' && !C.bucket(nv, today())) toast(`Added for ${when(nv)}`, () => put(id, { del: 1 })); setS(''); setSkip([]); };
+  const paste = e => { // several lines become several tasks
+    const l = e.clipboardData.getData('text').split(/\r?\n/).map(x => x.replace(/^\s*(?:[-*•]|\d+[.)]|\[[ x]?\])\s*/i, '').trim()).filter(Boolean);
+    if (l.length > 1 && !s) { e.preventDefault(); const ids = l.slice(0, 100).map(x => add(x)); toast(plural(ids.length, 'task') + ' added', () => ids.forEach(id => put(id, { del: 1 }))); }
+  };
+  return html`<form class="add-bar" onSubmit=${submit}>
+    ${chips.length > 0 && html`<div class="chips">${chips.map(([k, l]) => html`<button type="button" key=${k} title="Keep as plain text" onClick=${() => { setSkip([...skip, k]); ref.current.focus(); }}>${l}<${I} d=${P.x} /></button>`)}</div>`}
+    <div class="in"><input ref=${ref} aria-label="Add a task" placeholder="Add a task" value=${s} onInput=${e => { setS(e.target.value); if (!e.target.value) setSkip([]); }} onPaste=${paste} onKeyDown=${e => { if (e.key === 'Escape') e.target.blur(); }} autocomplete="off" enterkeyhint="done" /><button aria-label="Add" disabled=${!s.trim()}><${I} d=${P.plus} /></button></div>
+  </form>`;
+}
+
+const AiButton = ({ id, k, v, children }) => v[k] ? html`<span class="dot">${ai.ready ? 'Working on it' : 'Waiting for your Mac'}</span>` : html`<button class="lnk" onClick=${() => want(id, k)}>${children}</button>`;
+
+function Detail({ it }) {
+  const { id, v } = it, set = o => put(id, o), st = v.steps || [], [step, setStep] = useState(''), [url, setUrl] = useState('');
+  const lists = [...new Set(tasks().map(i => i.v.list).filter(Boolean))].sort();
+  const addStep = e => { e.preventDefault(); if (step.trim()) set({ steps: [...st, { id: uid().slice(0, 8), t: step.trim(), d: 0 }] }); setStep(''); };
+  const addUrl = e => { e.preventDefault(); let u = url.trim(); if (!u) return; if (!/^https?:\/\//i.test(u)) u = 'https://' + u; try { new URL(u); set({ links: [...(v.links || []), { u }] }); setUrl(''); } catch { toast("That doesn't look like a link"); } };
+  return html`<aside class="pane" aria-label="Task details" key=${id}>
+    <header><button class="ic" aria-label="Close" onClick=${() => go({ sel: '' })}><${I} d=${P.back} /></button><span class="sp"></span><button class="lnk bad" onClick=${() => remove(id)}>Delete</button><button class="btn" onClick=${() => { toggle(id); if (!v.done) go({ sel: '' }); }}>${v.done ? 'Reopen' : 'Complete'}</button></header>
+    <div class="scroll">
+      <${Text} multi class="title" aria-label="Title" value=${v.title} save=${x => x.trim() && set({ title: x.replace(/\n/g, ' ').trim() })} />
+      ${v.from && html`<p class="hint">Follows from ${v.from}</p>`}
+      ${!v.done && html`<div class="snz"><button onClick=${() => snooze(id, 'hour')}>In 1 hour</button><button onClick=${() => snooze(id, 'tonight')}>Tonight</button><button onClick=${() => snooze(id, 'tomorrow')}>Tomorrow</button><button onClick=${() => snooze(id, 'week')}>Next week</button></div>`}
+      <div class="grid">
+        <label>Date<input type="date" value=${v.due || ''} onChange=${e => set({ due: e.target.value })} /></label>
+        <label>Time<input type="time" value=${v.time || ''} onChange=${e => set({ time: e.target.value, ...(e.target.value && !v.due ? { due: today() } : {}) })} /></label>
+        <label>Remind<select value=${String(v.rem || 0)} disabled=${!v.time} onChange=${e => set({ rem: +e.target.value })}><option value="0">${v.time ? 'On time' : 'Morning summary'}</option><option value="10">10 min before</option><option value="30">30 min before</option><option value="60">1 hour before</option><option value="1440">1 day before</option><option value="-1">Don't</option></select></label>
+        <label>Repeat<select value=${v.rep || ''} onChange=${e => set({ rep: e.target.value, ...(e.target.value && !v.due ? { due: today() } : {}) })}>${['', 'd1', 'wd', 'w1', 'w2', 'm1', 'y1'].concat(v.rep && !['d1', 'wd', 'w1', 'w2', 'm1', 'y1'].includes(v.rep) ? [v.rep] : []).map(r => html`<option value=${r}>${r ? C.repLabel(r) : 'Never'}</option>`)}</select></label>
+        <label>List<${Text} list="lists" value=${v.list} placeholder="None" save=${x => set({ list: x.replace(/^#/, '').trim().toLowerCase().replace(/\s+/g, '-') })} /></label><datalist id="lists">${lists.map(l => html`<option value=${l} />`)}</datalist>
+        <label>Priority<select value=${String(v.pri || 0)} onChange=${e => set({ pri: +e.target.value })}><option value="0">None</option><option value="1">Low</option><option value="2">Medium</option><option value="3">High</option></select></label>
+        <label>Waiting on<${Text} value=${v.who} placeholder="Nobody" save=${x => set({ who: x.trim(), ...(x.trim() && !v.chase ? { chase: C.addDays(today(), 3) } : {}) })} /></label>
+        <label>Nudge them<input type="date" value=${v.chase || ''} disabled=${!v.who} onChange=${e => set({ chase: e.target.value })} /></label>
+      </div>
+      ${v.time && v.rem !== -1 && html`<label class="chkl"><input type="checkbox" checked=${!!v.nag} onChange=${e => set({ nag: e.target.checked ? 1 : 0 })} />Keep reminding me until it's done</label>`}
+
+      <h3>Plan${v.est ? html`<span>about ${mins(v.est)}</span>` : ''}</h3>
+      <ul class="steps">${st.map((s, i) => html`<li key=${s.id} class=${s.d ? 'd' : ''}><input type="checkbox" checked=${!!s.d} aria-label=${s.t} onChange=${() => set({ steps: st.map(x => x.id === s.id ? { ...x, d: x.d ? 0 : 1 } : x) })} /><${Text} multi aria-label="Step" value=${s.t} save=${x => set({ steps: x.trim() ? st.map(y => y.id === s.id ? { ...y, t: x.trim() } : y) : st.filter(y => y.id !== s.id) })} /><button class="ic" aria-label="Remove step" onClick=${() => set({ steps: st.filter(x => x.id !== s.id) })}><${I} d=${P.x} /></button></li>`)}</ul>
+      <form class="mini" onSubmit=${addStep}><input value=${step} placeholder="Add a step" aria-label="Add a step" onInput=${e => setStep(e.target.value)} /></form>
+      <p class="acts"><${AiButton} id=${id} k="wPlan" v=${v}>${st.length ? 'Suggest more steps' : 'Draft a plan'}<//>${(v.notes || '').length > 40 && html`<${AiButton} id=${id} k="wSplit" v=${v}>Split notes into tasks<//>`}</p>
+
+      <h3>Follow-ups</h3>
+      ${v.next?.length > 0 && html`<${Suggest} id=${id} v=${v} />`}
+      ${v.msg && html`<div class="msg"><${Text} multi aria-label="Message" value=${v.msg} save=${x => set({ msg: x })} /><button class="lnk" onClick=${() => copy(v.msg)}>Copy message</button></div>`}
+      ${(v.leads || []).length > 0 && html`<ul class="links">${v.leads.map(q => html`<li key=${q}><a target="_blank" rel="noreferrer" href=${'https://www.google.com/search?q=' + encodeURIComponent(q)}>Search: ${q}</a></li>`)}</ul>`}
+      ${(v.links || []).length > 0 && html`<ul class="links">${v.links.map(l => html`<li key=${l.u}><a target="_blank" rel="noreferrer" href=${/^https?:/i.test(l.u) ? l.u : '#'}>${l.t || l.u.replace(/^https?:\/\/(www\.)?/, '')}</a><button class="ic" aria-label="Remove link" onClick=${() => set({ links: v.links.filter(x => x !== l) })}><${I} d=${P.x} /></button></li>`)}</ul>`}
+      <form class="mini" onSubmit=${addUrl}><input value=${url} inputmode="url" placeholder="Save a link" aria-label="Save a link" onInput=${e => setUrl(e.target.value)} /></form>
+      <p class="acts"><${AiButton} id=${id} k="wNext" v=${v}>What comes next?<//><${AiButton} id=${id} k="wLeads" v=${v}>Research leads<//>${v.who && html`<${AiButton} id=${id} k="wMsg" v=${v}>Write a nudge to ${v.who}<//>`}</p>
+
+      <h3>Notes</h3>
+      <${Text} multi class="notes" aria-label="Notes" placeholder="Anything worth keeping" value=${v.notes} save=${x => set({ notes: x })} />
+    </div></aside>`;
+}
+
+// ---------- settings ----------
+async function enablePush() {
+  if (!('PushManager' in window)) return toast(isMobile && !installed ? 'First use Share, then Add to Home Screen, and open Tack from there' : "This browser can't receive reminders");
+  if (await Notification.requestPermission() !== 'granted') return toast('Notifications are blocked for Tack in your system or browser settings');
+  try {
+    const reg = await navigator.serviceWorker.ready, { key } = await (await api('push/key')).json();
+    const raw = Uint8Array.from(atob(key.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+    let s = await reg.pushManager.getSubscription();
+    if (s && s.options.applicationServerKey && btoa(String.fromCharCode(...new Uint8Array(s.options.applicationServerKey))) !== btoa(String.fromCharCode(...raw))) { await s.unsubscribe(); s = null; }
+    s ||= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: raw });
+    if (!(await api('push/sub', s.toJSON())).ok) throw 0;
+    local.set('push', 1); emit(); await api('push/test');
+  } catch { toast("Couldn't turn on reminders. Check your connection and try again."); }
+}
+async function disablePush() { const s = await (await navigator.serviceWorker.ready).pushManager.getSubscription(); if (s) { await api('push/unsub', { endpoint: s.endpoint }).catch(() => {}); await s.unsubscribe(); } local.set('push', 0); emit(); }
+
+function importFile(e) {
+  const f = e.target.files[0]; if (!f) return; e.target.value = '';
+  f.text().then(t => {
+    const d = JSON.parse(t); let n = 0;
+    if (d.tack) { for (const i of d.items) if (i.id !== 'settings') { put(i.id, i.v); n++; } }
+    else for (const l of d.items || []) { // Google Takeout: lists of tasks, subtasks point at a parent
+      const kids = {}, name = /^(my tasks|tasks)$/i.test(l.title || '') ? '' : (l.title || '').trim().toLowerCase().replace(/\s+/g, '-');
+      const ids = new Set((l.items || []).map(x => x.id));
+      for (const x of l.items || []) if (x.parent && ids.has(x.parent)) (kids[x.parent] ||= []).push(x);
+      for (const x of l.items || []) {
+        if (!x.title?.trim() || x.deleted || (x.parent && ids.has(x.parent))) continue;
+        const v = { title: x.title.trim(), created: Date.parse(x.created || x.updated) || Date.now() };
+        if (name) v.list = name; if (x.notes) v.notes = x.notes; if (x.due) v.due = x.due.slice(0, 10);
+        const at = (x.scheduled_time || []).find(z => z.current)?.start; // newer exports carry a clock time here
+        if (at && Date.parse(at) && !/T00:00:00(\.0+)?Z$/.test(at)) { const w = C.wall(Date.parse(at), settings().tz); v.due = w.date; v.time = w.time; }
+        if (x.status === 'completed') v.done = Date.parse(x.completed || x.updated) || 1;
+        if (kids[x.id]) v.steps = kids[x.id].map(k => ({ id: k.id.slice(-8), t: k.title || '', d: k.status === 'completed' ? 1 : 0 })).filter(k => k.t);
+        put('g-' + x.id, v); n++;
+      }
+    }
+    toast(n ? plural(n, 'task') + ' imported' : 'No tasks found in that file');
+  }).catch(() => toast('That file isn’t a Tasks export'));
+}
+function exportFile() { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify({ tack: 1, items: [...items.values()] })], { type: 'application/json' })); a.download = `tack-${today()}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); }
+
+function Settings() {
+  const s = settings(), [code, setCode] = useState(''), set = o => put('settings', o), on = local.get('push', 0) && globalThis.Notification?.permission === 'granted';
+  const pair = async () => { const r = await api('pair').catch(() => null); if (!r?.ok) return toast("Couldn't reach the server"); const c = (await r.json()).code; setCode(c.slice(0, 4) + '-' + c.slice(4)); };
+  return html`<aside class="pane" aria-label="Settings"><header><button class="ic" aria-label="Close" onClick=${() => go({ settings: false })}><${I} d=${P.back} /></button><strong>Settings</strong></header><div class="scroll set">
+    <h3>Reminders on this device</h3>
+    <p>${on ? 'On. Timed tasks alert you here even when Tack is closed.' : 'Off on this device.'}</p>
+    <p class="acts">${on ? html`<button class="lnk" onClick=${() => api('push/test')}>Send a test</button><button class="lnk" onClick=${disablePush}>Turn off</button>` : html`<button class="btn" onClick=${enablePush}>Turn on reminders</button>`}</p>
+    <label class="line">Morning summary<input type="time" value=${s.digest} onChange=${e => set({ digest: e.target.value })} /></label>
+    <p class="hint">What's due, what's late and who to chase. Clear the time to turn it off.</p>
+
+    <h3>Local AI</h3>
+    ${isMobile ? html`<p>Plans and follow-ups you ask for here are written by your Mac the next time Tack is open on it.${pending().length ? ` ${plural(pending().length, 'request')} waiting.` : ''}</p>` : html`
+      <p>${ai.ready ? `Running on this computer with ${ai.mode === 'browser' ? 'the built-in model' : ai.model}. Your other devices send their requests here.` : 'Runs on this computer only. Nothing is sent to an AI company.'}</p>
+      ${ai.note && html`<p class="bad">${ai.note}</p>`}
+      ${ai.progress != null && html`<progress value=${ai.progress} aria-label="Downloading model"></progress>`}
+      ${ai.mode === 'lmstudio' && ai.models.length > 1 && html`<label class="line">Model<select value=${ai.model} onChange=${e => { ai.model = e.target.value; local.set('aiModel', ai.model); emit(); }}>${ai.models.map(m => html`<option value=${m}>${m}</option>`)}</select></label>`}
+      <p class="acts">${ai.ready ? html`<button class="lnk" onClick=${() => connect('')}>Disconnect</button>` : html`<button class="btn" disabled=${!!ai.busy} onClick=${() => connect('lmstudio')}>${ai.busy === 'Connecting' ? 'Connecting' : 'Connect LM Studio'}</button><button class="lnk" disabled=${!!ai.busy} onClick=${() => connect('browser')}>Use a built-in model</button>`}</p>
+      ${!ai.ready && html`<p class="hint">LM Studio: run <code>lms server start --cors</code>. Built-in: downloads ${BROWSER_MODEL.split('-q')[0]} once, well over 1 GB, and runs in this window.</p>`}`}
+    <label class="chkl"><input type="checkbox" checked=${!!s.autoPlan} onChange=${e => set({ autoPlan: e.target.checked ? 1 : 0 })} />Draft a plan for bigger new tasks</label>
+    <label class="chkl"><input type="checkbox" checked=${!!s.autoNext} onChange=${e => set({ autoNext: e.target.checked ? 1 : 0 })} />Suggest follow-ups when I finish something</label>
+
+    <h3>Add a device</h3>
+    ${code ? html`<p class="code">${code}</p><p class="hint">Open <b>${location.host}</b> on the other device and type this. It works once, for 10 minutes.</p>` : html`<p class="acts"><button class="btn" onClick=${pair}>Get a code</button></p>`}
+
+    <h3>Add by voice</h3>
+    <p>In the Shortcuts app, make a shortcut named "Add task": <b>Dictate Text</b>, then <b>Get Contents of URL</b> with method POST, a JSON field <code>text</code> set to the dictated text, and the header below.</p>
+    <p class="acts"><button class="lnk" onClick=${() => copy(location.origin + '/api/add', 'Address copied')}>Copy address</button><button class="lnk" onClick=${() => copy('Bearer ' + state.key, 'Header copied. Treat it like a password.')}>Copy Authorization header</button></p>
+
+    <h3>Your data</h3>
+    <p class="acts"><label class="lnk">Import from Google Tasks<input type="file" accept=".json,application/json" hidden onChange=${importFile} /></label><button class="lnk" onClick=${exportFile}>Export a backup</button></p>
+    <p class="hint">For Google Tasks, go to takeout.google.com, choose only Tasks, and pick the Tasks.json file from the download. Backups import here too.</p>
+  </div></aside>`;
+}
+
+function Link() {
+  const [v, setV] = useState(''), [err, setErr] = useState(''), [busy, setB] = useState(false);
+  const submit = async e => {
+    e.preventDefault(); setB(true); setErr('');
+    try {
+      let key = v.trim();
+      if (key.replace(/[^a-z0-9]/gi, '').length <= 10) { const r = await fetch('/api/claim', { method: 'POST', body: JSON.stringify({ code: key }) }), d = await r.json(); if (!r.ok) throw new Error(d.error); key = d.key; }
+      if (!await link(key)) throw new Error("That didn't work. Check it and try again.");
+    } catch (x) { setErr(x.name === 'TypeError' ? "Can't reach the server. Check your connection." : x.message); } setB(false);
+  };
+  return html`<main class="link"><h1>Tack</h1><p>On a device that already has Tack, open Settings and choose <b>Get a code</b>.</p>
+    <form onSubmit=${submit}><input aria-label="Code" placeholder="ABCD-2345" value=${v} onInput=${e => setV(e.target.value)} autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" /><button class="btn" disabled=${!v.trim() || busy}>Link device</button></form>
+    ${err && html`<p class="bad" role="alert">${err}</p>`}${isMobile && !installed && html`<p class="hint">For reminders, first tap Share, then Add to Home Screen, and link from the Home Screen app.</p>`}</main>`;
+}
+
+// ---------- shell ----------
+function App() {
+  const [, tick] = useState(0); useEffect(() => { const f = () => tick(n => n + 1), off = onChange(f), t = setInterval(f, 30000); return () => { off(); clearInterval(t); }; }, []);
+  if (!state.key || state.pendingAuth) return html`<${Link} />`;
+  const all = tasks().filter(i => !i.v.done), t = today(), n = { now: all.filter(i => ['late', 'today', 'chase'].includes(C.bucket(i.v, t))).length, waiting: all.filter(i => i.v.who).length };
+  const lists = Object.entries(all.reduce((o, i) => (i.v.list && (o[i.v.list] = (o[i.v.list] || 0) + 1), o), {})).sort();
+  if (ui.list && !lists.some(l => l[0] === ui.list)) ui.list = '';
+  const gs = groups(), empty = gs.every(g => !g[1].length), sel = ui.sel && items.get(ui.sel), wait = pending().length;
+  const status = ai.busy && ai.busy !== 'Connecting' ? ai.busy : state.status === 'offline' ? (dirty.size ? 'Offline, saved here' : 'Offline') : wait && !ai.ready ? `${plural(wait, 'request')} for your Mac` : '';
+  return html`<div class=${`app ${sel || ui.settings ? 'has-pane' : ''}`}>
+    <main>
+      <header class="top"><nav>${[['now', 'Now'], ['ahead', 'Ahead'], ['waiting', 'Waiting'], ['done', 'Done']].map(([k, l]) => html`<button aria-current=${ui.view === k && !ui.q ? 'page' : null} onClick=${() => go({ view: k, q: '' })}>${l}${n[k] ? html`<i>${n[k]}</i>` : ''}</button>`)}</nav>
+        <button class="ic" aria-label="Settings" onClick=${() => go({ settings: !ui.settings, sel: '' })}><${I} d=${P.gear} /></button></header>
+      <div class="bar"><input type="search" class="search" aria-label="Search" placeholder="Search" value=${ui.q} onInput=${e => go({ q: e.target.value })} onKeyDown=${e => { if (e.key === 'Escape') { go({ q: '' }); e.target.blur(); } }} />
+        ${lists.length > 0 && html`<div class="lists">${lists.map(([l, c]) => html`<button aria-pressed=${ui.list === l} onClick=${() => go({ list: ui.list === l ? '' : l })}>#${l} <i>${c}</i></button>`)}</div>`}</div>
+      <div class="scroll" id="main">
+        ${empty ? html`<div class="empty"><p>${ui.q ? 'No matches.' : EMPTY[ui.view][0]}</p><p>${ui.q ? 'Search looks at titles, notes, people and lists.' : EMPTY[ui.view][1]}</p></div>` : gs.map(([name, list, tone, more]) => html`<${Group} key=${name} name=${name} list=${list} tone=${tone} more=${more} />`)}
+        ${status && html`<p class="status" role="status">${status}</p>`}
+      </div>
+      <${QuickAdd} />
+    </main>
+    ${ui.settings ? html`<${Settings} />` : sel && !sel.v.del ? html`<${Detail} key=${ui.sel} it=${sel} />` : ''}
+    ${ui.toast && html`<div class="toast" role="status">${ui.toast.msg}${ui.toast.undo && html`<button onClick=${() => { const u = ui.toast.undo; go({ toast: null }); u(); }}>Undo</button>`}</div>`}
+  </div>`;
+}
+
+addEventListener('keydown', e => {
+  if (e.metaKey || e.ctrlKey || e.altKey || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
+  const ids = [...document.querySelectorAll('.row')].map(r => r.dataset.id), i = ids.indexOf(ui.sel), k = e.key;
+  const act = { n: () => ui.focusAdd?.(), '/': () => document.querySelector('.search')?.focus(), j: () => ids.length && go({ sel: ids[Math.min(i + 1, ids.length - 1)] }), k: () => ids.length && go({ sel: ids[Math.max(i - 1, 0)] }), x: () => ui.sel && toggle(ui.sel), t: () => ui.sel && snooze(ui.sel, 'tomorrow'), p: () => ui.sel && want(ui.sel, 'wPlan'), Escape: () => go({ sel: '', settings: false }), 1: () => go({ view: 'now' }), 2: () => go({ view: 'ahead' }), 3: () => go({ view: 'waiting' }), 4: () => go({ view: 'done' }) }[k];
+  if (act) { e.preventDefault(); act(); }
+});
+
+const route = () => {
+  const h = location.hash; if (h.length < 2) return; history.replaceState(null, '', '/');
+  if (h.startsWith('#t=')) go({ sel: h.slice(3), settings: false }); if (h === '#new') setTimeout(() => ui.focusAdd?.(), 100); return h;
+};
+(async () => {
+  await openDb();
+  const k = location.hash.match(/^#k=(.+)$/)?.[1]; route();
+  if (k) await link(k); else sync();
+  render(html`<${App} />`, document.getElementById('app'));
+  // Times follow you: when this device changes zone, "5pm" becomes 5pm there.
+  const zone = () => {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone; if (state.status !== 'synced' || local.get('tz') === tz) return;
+    local.set('tz', tz); if (items.get('settings')?.v.tz !== tz) put('settings', { tz, digest: settings().digest });
+  };
+  onChange(zone); zone();
+  const badge = () => { const n = tasks().filter(i => ['late', 'today', 'chase'].includes(C.bucket(i.v, today()))).length; n ? navigator.setAppBadge?.(n)?.catch?.(() => {}) : navigator.clearAppBadge?.()?.catch?.(() => {}); };
+  onChange(badge); badge(); addEventListener('hashchange', route);
+  if (!isMobile) startAi();
+  if ('serviceWorker' in navigator) { navigator.serviceWorker.register('/sw.js'); navigator.serviceWorker.addEventListener('message', e => { if (e.data.open !== undefined) go({ sel: e.data.open, view: 'now', settings: false }); }); }
+})();

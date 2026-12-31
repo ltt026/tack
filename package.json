@@ -1,0 +1,29 @@
+{
+  "name": "tack",
+  "version": "1.0.0",
+  "description": "A small synced to-do app with reminders, action plans and local AI",
+  "author": "ltt026",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ltt026/tack.git"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "postinstall": "esbuild node_modules/@mlc-ai/web-llm/lib/index.js --bundle --minify --format=esm --platform=browser --external:url --external:fs --external:path --external:perf_hooks --external:ws --outfile=public/vendor/web-llm.js --log-level=error",
+    "dev": "wrangler dev --var SYNC_KEY:dev",
+    "deploy": "wrangler deploy",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@mlc-ai/web-llm": "0.2.89"
+  },
+  "devDependencies": {
+    "esbuild": "*",
+    "wrangler": "^4.177.0"
+  }
+}
