@@ -83,7 +83,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [self] in
       let test = try! String(contentsOfFile: env["TACK_TEST"]!, encoding: .utf8)
       web.callAsyncJavaScript(test, arguments: ["key": env["TACK_KEY"]!], in: nil, in: .page) { r in
-        switch r { case .success(let v): print("RESULT \(v ?? "")"); case .failure(let e): print("RESULT FAIL \((e as NSError).userInfo)") }
+        switch r { case .success(let v): print("RESULT \(v)"); case .failure(let e): print("RESULT FAIL \((e as NSError).userInfo)") }
         print("menu bar: \(self.bar.button?.title ?? "-"), window open: \(self.window.isVisible)")
         self.web.takeSnapshot(with: nil) { img, _ in
           if let t = img?.tiffRepresentation, let b = NSBitmapImageRep(data: t)?.representation(using: .png, properties: [:]) { try? b.write(to: URL(fileURLWithPath: env["TACK_SHOT"]!)) }

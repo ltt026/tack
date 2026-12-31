@@ -45,8 +45,7 @@ None known right now.
 
 ## Mac app
 
-- [ ] **Build it and run it on a real Mac.** It was written without a Mac to compile on, so expect small fixes. (S)
-- [ ] Build and test it on GitHub for every change, and publish the download (M)
+- [ ] Check on your own Mac: reminders, the Control Option T shortcut, opening at login, file import and export. GitHub's test can't cover these (S)
 - [ ] Sign and notarize it, so it opens without a warning on other people's Macs. Needs a paid Apple developer account (S)
 - [ ] Update itself (M)
 
@@ -89,4 +88,4 @@ Nothing yet.
 - [x] Google sign-in for boards, with a way to remove one person
 - [x] Google Calendar events for today, free time left, and events in the morning summary
 - [x] Day and week calendar that suggests times for tasks
-- [x] Mac app, first version
+- [x] Mac app, built, tested and published by GitHub

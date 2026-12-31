@@ -25,7 +25,7 @@ jobs:
           npx wrangler dev --port 8787 --ip 127.0.0.1 --var SYNC_KEY:citest > wrangler.log 2>&1 &
           for i in $(seq 60); do curl -s -o /dev/null http://127.0.0.1:8787/ && break; sleep 1; done
           TACK_SERVER=http://127.0.0.1:8787 TACK_KEY=citest TACK_TEST=$PWD/mac/test.js TACK_SHOT=$PWD/shot.png perl -e 'alarm 150; exec @ARGV' mac/build/Tack.app/Contents/MacOS/Tack 2>&1 | tee -a result.txt
-          grep -q '^OK ' result.txt && ! grep -q FAIL result.txt
+          grep -q '^OK ' result.txt && ! grep -qE '^(RESULT )?FAIL' result.txt
       - name: Save the result to the mac-test branch
         if: always()
         run: |

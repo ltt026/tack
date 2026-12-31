@@ -109,15 +109,21 @@ In Tack's Settings choose **Connect LM Studio** and allow local network access w
 
 A small native window around the same app. Compared with Chrome, it reaches LM Studio without `--cors`, has a menu bar count, and adds a task from anywhere with Control Option T.
 
+**[Download Tack for Mac](https://github.com/ltt026/tack/releases/download/mac/Tack.dmg)** (macOS 13 or newer), open it and drag Tack to Applications.
+
+This download isn't notarized by Apple yet, so macOS blocks the first launch. Open **System Settings, Privacy & Security**, scroll down and choose **Open Anyway**. You only do this once per version.
+
+Then enter your Tack address, and a code from a device that's already linked. To sign in to Google, the app opens Tack in your browser.
+
+To build it yourself instead, which avoids that warning:
+
 ```sh
 xcode-select --install   # once, for Apple's build tools
 mac/build.sh
-open mac/build           # drag Tack to Applications
+open mac/build
 ```
 
-The first launch asks for your Tack address, then a code from a device that's already linked. To sign in to Google, it opens Tack in your browser.
-
-Building it yourself avoids Apple's warning about apps from unknown developers. To give the download to other people, sign and notarize it with a paid Apple developer account: set `SIGN_ID` and `NOTARY_PROFILE` before running `mac/build.sh`.
+GitHub builds and tests the app on every change, and replaces the download only if the tests pass. The latest result is on the `mac-test` branch. To notarize a build with a paid Apple developer account, set `SIGN_ID` and `NOTARY_PROFILE` before running `mac/build.sh`.
 
 ## Google setup
 
@@ -194,7 +200,7 @@ npm test      # about 5 minutes, because it waits for real reminders
 
 Run `./setup.sh` again to publish changes.
 
-**Status:** new. Screenshots show sample tasks and sample AI text. The tests cover sync, pairing, reminders, boards and parsing against a local server, and Google against a stand-in. It hasn't had much use on real devices yet, and the Mac app hasn't been built or run yet.
+**Status:** new. Screenshots show sample tasks and sample AI text. The tests cover sync, pairing, reminders, boards and parsing against a local server, and Google against a stand-in. It hasn't had much use on real devices yet.
 
 Known bugs and plans are in [TODO.md](TODO.md).
 
