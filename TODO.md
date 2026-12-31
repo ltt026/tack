@@ -30,7 +30,6 @@ None known right now.
 
 - [ ] **Send to a board the group already uses,** such as Trello, Notion, Linear or GitHub Issues. One way first: push a task and keep its link. The access token stays on the server. (M for each)
 - [ ] Turn a whole list into a board in one step (S)
-- [ ] Per-person access on a board, so one person can be removed without a new link for everyone (M)
 - [ ] Repeating tasks on boards, for chores (M)
 - [ ] Share one task as text through the phone's share menu. (S)
 
@@ -39,12 +38,14 @@ None known right now.
 - [ ] "Nudged, ask again in 3 days" button on tasks you're waiting on (S)
 - [ ] More quick-add dates, like `3/15` and `end of month` (S)
 - [ ] Reorder tasks and steps by dragging (M)
-- [ ] Google account: show today's Google Calendar events beside tasks, or sync with Google Tasks. Not decided yet (L)
+- [ ] Show calendar events for the coming days in Ahead (M)
+- [ ] Choose when the day ends for the free-time estimate. It is fixed at 22:00 (S)
 - [ ] Choose the repeat day for monthly tasks, such as "last Friday" (M)
 
 ## Checks
 
 - [ ] Run on a real iPhone, iPad and live Cloudflare: reminders, offline, pairing
+- [ ] Connect a real Google account: calendar, board sign-in, and sign-in from an iPhone Home Screen app
 - [ ] Try the prompts on Qwen3.5 4B with 20 real tasks, and note which plans are useful
 - [ ] Run the tests on GitHub for every push (S)
 - [ ] Add the two-device browser test to the repo. It has only been run by hand so far (M)
@@ -66,3 +67,5 @@ Nothing yet.
 - [x] "feb 30" is no longer read as a date
 - [x] Long lists draw 100 tasks at a time
 - [x] Shared boards
+- [x] Google sign-in for boards, with a way to remove one person
+- [x] Google Calendar events for today, free time left, and events in the morning summary

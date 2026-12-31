@@ -2,7 +2,8 @@ import { html, render, useState, useEffect, useRef } from './vendor/ui.js';
 import * as C from './core.js';
 import { items, put, settings, state, onChange, open as openDb, sync, link, api, uid, local, emit, dirty, tooBig } from './store.js';
 import { I, P, Text, Check, dayLabel, plural, copyText, isMobile, installed, subscribe } from './parts.js';
-import { boards, boardTasks, newBoard, boardAction, boardLink, sendTo, finishBoardTask, startBoards, joinPush } from './boards.js';
+import { boards, boardTasks, newBoard, boardAction, boardCall, boardLink, sendTo, finishBoardTask, startBoards, joinPush } from './boards.js';
+import { cal, left, freeMinutes, startCalendar, loadCalendar, connectCalendar, disconnectCalendar } from './calendar.js';
 import { ai, connect, start as startAi, want, pending, KINDS, fromSuggestion, BROWSER_MODEL } from './ai.js';
 
 const ui = { view: 'now', list: '', sel: '', q: '', toast: null, settings: false };
@@ -81,6 +82,13 @@ function Group({ name, list, tone, more }) {
   return html`<section><h2 class=${tone}>${name}<span>${more || list.length}</span></h2><ul class="rows">${list.slice(0, cap).map(it => html`<${Row} key=${it.id} it=${it} />`)}</ul>${list.length > cap && html`<button class="lnk more" onClick=${() => setCap(cap + 200)}>Show more</button>`}</section>`;
 }
 
+function Today() {
+  const list = left(), free = freeMinutes(list), tz = settings().tz, need = tasks().filter(i => ['late', 'today'].includes(C.bucket(i.v, today()))).reduce((n, i) => n + (i.v.est || 0), 0), now = Date.now();
+  if (cal.lost) return html`<p class="status">Google Calendar was disconnected. <button class="lnk" onClick=${() => go({ settings: true, sel: '' })}>Connect it again</button></p>`;
+  if (!cal.connected || (!list.length && !need)) return null;
+  return html`<section class="cal">${list.length > 0 && html`<h2>Calendar<span>${list.length}</span></h2><ul class="rows">${list.map(e => html`<li class=${`ev ${!e.day && e.start <= now ? 'on' : ''}`}><span class="t">${e.day ? 'all day' : C.wall(e.start, tz).time}</span><a class="ti" href=${e.url || null} target="_blank" rel="noreferrer">${e.title}</a><span class="sub">${[!e.day && `until ${C.wall(e.end, tz).time}`, e.where].filter(Boolean).join(', ')}</span></li>`)}</ul>`}
+    ${free !== null && html`<p class="fit">About ${mins(free)} free before 22:00.${need ? ` Today's planned tasks need about ${mins(need)}.` : ''}</p>`}</section>`;
+}
 function groups() {
   const t = today(), all = tasks(), q = ui.q.toLowerCase(), inList = all.filter(i => !ui.list || i.v.list === ui.list);
   if (q) return [['Results', all.filter(i => (i.v.title + ' ' + (i.v.notes || '') + ' ' + (i.v.who || '') + ' #' + (i.v.list || '')).toLowerCase().includes(q)).sort((a, b) => !!a.v.done - !!b.v.done || C.byWhen(a, b)).slice(0, 80)]];
@@ -223,6 +231,10 @@ function Settings() {
     <label class="chkl"><input type="checkbox" checked=${!!s.autoPlan} onChange=${e => set({ autoPlan: e.target.checked ? 1 : 0 })} />Draft a plan for bigger new tasks</label>
     <label class="chkl"><input type="checkbox" checked=${!!s.autoNext} onChange=${e => set({ autoNext: e.target.checked ? 1 : 0 })} />Suggest follow-ups when I finish something</label>
 
+    <h3>Google Calendar</h3>
+    ${!cal.ready ? html`<p>Shows today's events above your tasks. It needs a one-time setup on your Mac: follow "Google setup" in the README.</p>` : cal.connected ? html`<p>Showing today's events from ${cal.email}. Tack can read your calendar but never change it.</p><p class="acts"><button class="lnk" onClick=${() => loadCalendar(true)}>Refresh</button><button class="lnk" onClick=${async () => toast(await disconnectCalendar() ? 'Disconnected' : "Couldn't reach the server")}>Disconnect</button></p>`
+      : html`<p>${cal.lost ? 'Google ended the connection. Connect again to bring your events back.' : "Shows today's events above your tasks. Tack only reads your calendar."}</p><p class="acts"><button class="btn" onClick=${async () => { if (!await connectCalendar()) toast("Couldn't reach the server"); }}>Connect Google Calendar</button></p>`}
+
     <h3>Add a device</h3>
     ${code ? html`<p class="code">${code}</p><p class="hint">Open <b>${location.host}</b> on the other device and type this. It works once, for 10 minutes.</p>` : html`<p class="acts"><button class="btn" onClick=${pair}>Get a code</button></p>`}
 
@@ -253,16 +265,23 @@ function Link() {
 
 // ---------- boards ----------
 function Boards() {
-  const [name, setName] = useState(''), [busy, setBusy] = useState(false), all = boards(), me = settings().me || '';
-  const make = async e => { e.preventDefault(); if (!name.trim() || !me) return; setBusy(true); const b = await newBoard(name.trim()); setBusy(false); if (!b) return toast("Couldn't reach the server"); setName(''); share(b.id, name.trim()); };
+  const [name, setName] = useState(''), [busy, setBusy] = useState(false), [signin, setSignin] = useState(true), [people, setPeople] = useState(null), all = boards(), me = settings().me || '';
+  const make = async e => { e.preventDefault(); if (!name.trim() || !me) return; setBusy(true); const b = await newBoard(name.trim(), cal.ready && signin); setBusy(false); if (!b) return toast("Couldn't reach the server"); setName(''); share(b.id, name.trim()); };
   const share = (id, title) => { const url = boardLink(id); if (isMobile && navigator.share) navigator.share({ title, url }).catch(() => {}); else copy(url, 'Link copied. Send it to your group.'); };
   const act = async (b, what, ask, ok) => { if (!confirm(ask)) return; toast(await boardAction(b.id, what) ? ok : "Couldn't reach the server"); };
+  const show = async b => { if (people?.id === b.id) return setPeople(null); const r = await boardCall(b.id, 'people'); r ? setPeople({ id: b.id, list: r.people }) : toast("Couldn't reach the server"); };
+  const setOut = async (b, p) => { if (!p.out && !confirm(`Remove ${p.name} from "${b.name}"? They won't be able to open it, even with the link.`)) return; if (!await boardCall(b.id, 'person', { sub: p.sub, out: !p.out })) return toast("Couldn't reach the server"); setPeople({ id: b.id, list: people.list.map(x => x.sub === p.sub ? { ...x, out: p.out ? 0 : 1 } : x) }); };
+  const require = async (b, on) => { if (!await boardCall(b.id, 'signin', { on })) toast("Couldn't reach the server"); };
   return html`<div class="boards">
     <label class="line">Your name on boards<${Text} value=${me} placeholder="Add your name" maxlength="40" save=${x => put('settings', { me: x.trim().slice(0, 40) })} /></label>
     ${all.map(b => html`<section key=${b.id}><a class="bname" href=${boardLink(b.id)}>${b.name}<span>${b.off ? 'Link is off' : `${b.open} open${b.mine ? `, ${b.mine} yours` : ''}`}</span></a>
-      <p class="acts"><button class="lnk" onClick=${() => share(b.id, b.name)}>${isMobile ? 'Share link' : 'Copy link'}</button><button class="lnk" onClick=${() => act(b, 'relink', `Turn off the current link to "${b.name}"? Everyone will need the new one.`, 'New link ready. Copy it to share.')}>New link</button><button class="lnk bad" onClick=${() => act(b, 'delete', `Delete "${b.name}" and its tasks for everyone? This can't be undone.`, 'Board deleted')}>Delete</button></p></section>`)}
+      <p class="acts"><button class="lnk" onClick=${() => share(b.id, b.name)}>${isMobile ? 'Share link' : 'Copy link'}</button><button class="lnk" onClick=${() => act(b, 'relink', `Turn off the current link to "${b.name}"? Everyone will need the new one.`, 'New link ready. Copy it to share.')}>New link</button><button class="lnk bad" onClick=${() => act(b, 'delete', `Delete "${b.name}" and its tasks for everyone? This can't be undone.`, 'Board deleted')}>Delete</button></p>
+      ${(cal.ready || b.signin) && html`<label class="chkl"><input type="checkbox" checked=${b.signin} onChange=${e => require(b, e.target.checked)} />People must sign in with Google</label>`}
+      ${b.signin && html`<p class="acts"><button class="lnk" aria-expanded=${people?.id === b.id} onClick=${() => show(b)}>People</button></p>`}
+      ${people?.id === b.id && html`<ul class="ppl">${people.list.length ? people.list.map(p => html`<li key=${p.sub}><span class=${p.out ? 'out' : ''}>${p.name}<small>${p.email}</small></span><button class="lnk" onClick=${() => setOut(b, p)}>${p.out ? 'Let back in' : 'Remove'}</button></li>`) : html`<li class="hint">Nobody has signed in yet.</li>`}</ul>`}</section>`)}
     <form class="mkb" onSubmit=${make}><input value=${name} maxlength="80" placeholder="New board name" aria-label="New board name" onInput=${e => setName(e.target.value)} /><button class="btn" disabled=${busy || !name.trim() || !me}>Create</button></form>
-    <p class="hint">${me ? 'Anyone with the link can see, add and change tasks on that board. They never see your own list.' : 'Add your name first, so your group knows who took what.'}</p>
+    ${cal.ready && html`<label class="chkl"><input type="checkbox" checked=${signin} onChange=${e => setSignin(e.target.checked)} />People must sign in with Google</label>`}
+    <p class="hint">${me ? 'People with the link can see, add and change tasks on that board. They never see your own list.' : 'Add your name first, so your group knows who took what.'}</p>
   </div>`;
 }
 
@@ -282,7 +301,7 @@ function App() {
       <div class="bar"><input type="search" class="search" aria-label="Search" placeholder="Search" value=${ui.q} onInput=${e => go({ q: e.target.value })} onKeyDown=${e => { if (e.key === 'Escape') { go({ q: '' }); e.target.blur(); } }} />
         ${lists.length > 0 && html`<div class="lists">${lists.map(([l, c]) => html`<button aria-pressed=${ui.list === l} onClick=${() => go({ list: ui.list === l ? '' : l })}>#${l} <i>${c}</i></button>`)}</div>`}</div>
       <div class="scroll" id="main">
-        ${ui.view === 'boards' && !ui.q ? html`<${Boards} />` : empty ? html`<div class="empty"><p>${ui.q ? 'No matches.' : EMPTY[ui.view][0]}</p><p>${ui.q ? 'Search looks at titles, notes, people and lists.' : EMPTY[ui.view][1]}</p></div>` : gs.map(([name, list, tone, more]) => html`<${Group} key=${name} name=${name} list=${list} tone=${tone} more=${more} />`)}
+        ${ui.view === 'boards' && !ui.q ? html`<${Boards} />` : html`${ui.view === 'now' && !ui.q && !ui.list && html`<${Today} />`}${empty ? html`<div class="empty"><p>${ui.q ? 'No matches.' : EMPTY[ui.view][0]}</p><p>${ui.q ? 'Search looks at titles, notes, people and lists.' : EMPTY[ui.view][1]}</p></div>` : gs.map(([name, list, tone, more]) => html`<${Group} key=${name} name=${name} list=${list} tone=${tone} more=${more} />`)}`}
         ${status && html`<p class="status" role="status">${status}</p>`}
       </div>
       ${ui.view !== 'boards' && html`<${QuickAdd} />`}
@@ -301,6 +320,7 @@ addEventListener('keydown', e => {
 
 const route = () => {
   const h = location.hash; if (h.length < 2) return; history.replaceState(null, '', '/');
+  if (h.startsWith('#cal=')) { const m = { ok: 'Google Calendar connected', partial: 'Tack needs both calendar boxes ticked. Try again.', declined: 'Google Calendar was not connected', expired: 'That took too long. Try again.', failed: "Google didn't accept that. Try again." }[h.slice(5)]; if (m) toast(m); go({ settings: h !== '#cal=ok', view: 'now' }); }
   if (h.startsWith('#t=')) go({ sel: h.slice(3), settings: false }); if (h === '#new') setTimeout(() => ui.focusAdd?.(), 100); return h;
 };
 (async () => {
@@ -316,6 +336,6 @@ const route = () => {
   onChange(zone); zone();
   const badge = () => { const n = tasks().filter(i => ['late', 'today', 'chase'].includes(C.bucket(i.v, today()))).length; n ? navigator.setAppBadge?.(n)?.catch?.(() => {}) : navigator.clearAppBadge?.()?.catch?.(() => {}); };
   onChange(badge); badge(); addEventListener('hashchange', route);
-  startBoards(); if (!isMobile) startAi();
+  startBoards(); startCalendar(); if (!isMobile) startAi();
   if ('serviceWorker' in navigator) { navigator.serviceWorker.register('/sw.js'); navigator.serviceWorker.addEventListener('message', e => { if (e.data.url) location.href = e.data.url; else if (e.data.open !== undefined) go({ sel: e.data.open, view: 'now', settings: false }); }); }
 })();

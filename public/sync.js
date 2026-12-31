@@ -5,7 +5,7 @@ const wait = r => new Promise((ok, no) => { r.onsuccess = () => ok(r.result); r.
 const size = new TextEncoder(), MAX_ITEM = 2e5, MAX_BATCH = 1.5e6;
 
 export function createStore(name, base) {
-  const items = new Map(), dirty = new Set(), tooBig = new Map(), state = { key: '', status: 'offline', pendingAuth: false };
+  const items = new Map(), dirty = new Set(), tooBig = new Map(), state = { key: '', status: 'offline', pendingAuth: false, why: '', me: '', people: [], hello: null };
   const subs = new Set(); let queued = false, db, cursor = 0, epoch = '', skew = 0, ws, busy = false, again = false, timer, backoff = 1000, closed = false;
   const onChange = f => (subs.add(f), () => subs.delete(f));
   const emit = () => { if (queued) return; queued = true; queueMicrotask(() => { queued = false; subs.forEach(f => f()); }); };
@@ -53,10 +53,10 @@ export function createStore(name, base) {
     busy = true;
     try {
       for (let more = true; more;) {
-        const batch = nextBatch(), r = await api('sync', { since: cursor, changes: batch.map(b => b.it) });
-        if (r.status === 401 || r.status === 403) { state.pendingAuth = true; setStatus('unlinked'); return; }
+        const batch = nextBatch(), r = await api('sync', { since: cursor, changes: batch.map(b => b.it), ...state.hello?.() });
+        if (r.status === 401 || r.status === 403) { state.why = (await r.json().catch(() => ({}))).code || 'off'; state.pendingAuth = true; state.status = 'unlinked'; emit(); return; }
         if (!r.ok) throw new Error(r.status);
-        const d = await r.json(), refused = new Set(d.rejected); skew = d.now - Date.now();
+        const d = await r.json(), refused = new Set(d.rejected); skew = d.now - Date.now(); if (d.me && d.me !== state.me) { state.me = d.me; emit(); } if (d.people) state.people = d.people;
         if (epoch && epoch !== d.epoch) { cursor = 0; epoch = d.epoch; for (const id of items.keys()) dirty.add(id); setMeta('epoch', epoch); continue; } // server was reset: send everything again
         if (epoch !== d.epoch) setMeta('epoch', epoch = d.epoch);
         const touched = new Set(batch.map(b => b.id));

@@ -1,7 +1,8 @@
 // Runs the real Worker locally, with a fake push service that decrypts what it receives.
 import test, { before, after } from 'node:test'; import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process'; import http from 'node:http'; import crypto from 'node:crypto'; import { mkdtempSync } from 'node:fs'; import { tmpdir } from 'node:os';
-const PORT = 8911, U = `http://127.0.0.1:${PORT}`, got = []; let proc, svc;
+import { fakeGoogle } from './fake-google.mjs';
+let google; const PORT = 8911, U = `http://127.0.0.1:${PORT}`, got = []; let proc, svc;
 const ecdh = crypto.createECDH('prime256v1'); ecdh.generateKeys(); const auth = crypto.randomBytes(16);
 const api = (p, b, key = 'k') => fetch(U + '/api/' + p, { method: 'POST', headers: { Authorization: 'Bearer ' + key }, body: JSON.stringify(b || {}) });
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -14,12 +15,13 @@ function decrypt(b) {
   const p = Buffer.concat([d.update(ct.subarray(0, -16)), d.final()]); return JSON.parse(p.subarray(0, p.lastIndexOf(2)).toString());
 }
 before(async () => {
+  google = fakeGoogle(8913);
   svc = http.createServer((q, r) => { const c = []; q.on('data', x => c.push(x)).on('end', () => { got.push({ h: q.headers, m: decrypt(Buffer.concat(c)), at: Date.now() }); r.writeHead(q.url === '/gone' ? 410 : 201).end(); }); }).listen(8912);
-  proc = spawn('npx', ['wrangler', 'dev', '--port', PORT, '--var', 'SYNC_KEY:k', '--var', 'TEST:1', '--persist-to', mkdtempSync(tmpdir() + '/tack-')], { stdio: 'pipe', detached: true });
+  proc = spawn('npx', ['wrangler', 'dev', '--port', PORT, '--var', 'SYNC_KEY:k', '--var', 'TEST:1', '--var', 'GOOGLE_ID:id.apps.googleusercontent.com', '--var', 'GOOGLE_SECRET:shh', '--var', 'GOOGLE_BASE:http://127.0.0.1:8913', '--persist-to', mkdtempSync(tmpdir() + '/tack-')], { stdio: 'pipe', detached: true });
   let log = ''; proc.stdout.on('data', d => log += d); proc.stderr.on('data', d => log += d);
   for (let i = 0; i < 120; i++) { try { if ((await api('sync')).ok) return; } catch {} await sleep(500); } throw new Error(log);
 });
-after(() => { svc.close(); process.kill(-proc.pid); });
+after(() => { svc.close(); google.server.close(); process.kill(-proc.pid); });
 
 test('rejects a wrong key', async () => { assert.equal((await api('sync', {}, 'nope')).status, 401); assert.equal((await api('sync', {}, '')).status, 401); });
 test('two devices editing different fields both win; socket wakes the other device', async () => {
@@ -95,4 +97,50 @@ test('boards: only the person assigned is reminded', async () => {
 test('a task that is too long is refused out loud', async () => {
   const r = await (await api('sync', { changes: [item('huge', { title: 'h', notes: 'x'.repeat(210000) }), item('small', { title: 's' })] })).json();
   assert.deepEqual(r.rejected, ['huge']); assert.ok(r.items.some(i => i.id === 'small'));
+});
+
+/** Follows the redirects a browser would, keeping its cookies. */
+async function browse(start, jar = {}) {
+  const take = r => { for (const c of r.headers.getSetCookie()) { const [k, v] = c.split(';')[0].split('='); v ? jar[k] = c.split(';')[0].slice(k.length + 1) : delete jar[k]; } }, head = () => ({ Cookie: Object.entries(jar).map(([k, v]) => `${k}=${v}`).join('; ') });
+  const r0 = await start(head()); take(r0); const { url } = await r0.json(); const g = await fetch(url, { redirect: 'manual' }), back = g.headers.get('location'), r = await fetch(back, { redirect: 'manual', headers: head() }); take(r); return { jar, back, to: r.headers.get('location'), head };
+}
+const signIn = (b, user, jar) => { google.user = user; return browse(h => fetch(`${U}/api/b/${b.id}/signin`, { method: 'POST', headers: { ...h, Authorization: 'Bearer ' + b.link } }), jar); };
+const as = (b, w) => (p, body) => fetch(`${U}/api/b/${b.id}/${p}`, { method: 'POST', headers: { ...w.head(), Authorization: 'Bearer ' + b.link }, body: JSON.stringify(body || {}) });
+const locked = async () => { const { id, token } = await (await api('boards', { do: 'new', name: 'Club', tz: 'UTC', signin: true })).json(); return { id, token, link: token.split('.').slice(0, 3).join('.'), owner: boardApi(id, token) }; };
+
+test('sign-in boards: the link alone is not enough, and names cannot be faked', async () => {
+  const b = await locked(); const no = await boardApi(b.id, b.link)('sync'); assert.equal(no.status, 401); assert.equal((await no.json()).code, 'signin');
+  assert.equal((await b.owner('sync', { me: 'Leo Park' })).status, 200); // the owner's devices don't sign in
+  const ana = await signIn(b, 'ana'); assert.match(ana.to, /signin=ok/);
+  const r = await (await as(b, ana)('sync', { changes: [item('t', { title: 'x', by: 'Leo Park', doneBy: 'Leo Park' })] })).json(); assert.equal(r.me, 'Ana Ruiz'); assert.deepEqual([r.items.find(i => i.id === 't').v.by, r.items.find(i => i.id === 't').v.doneBy], ['Ana Ruiz', 'Ana Ruiz']);
+  const leo = await signIn(b, 'leo'); assert.equal((await (await as(b, leo)('sync')).json()).me, 'Leo Park 2'); // the owner is already Leo Park
+  const l2 = await signIn(b, 'leo2'), r2 = await (await as(b, l2)('sync', { changes: [item('t', { by: 'Leo Park 3' })] })).json(); assert.equal(r2.me, 'Leo Park 3'); assert.equal(r2.items.find(i => i.id === 't').v.by, 'Ana Ruiz');
+  await as(b, leo)('sync', { changes: [item('board', { signin: 0 })] }); assert.equal((await boardApi(b.id, b.link)('sync')).status, 401); // guests can't switch it off
+});
+test('sign-in boards: one person can be removed and let back in', async () => {
+  const b = await locked(), ana = await signIn(b, 'ana'), leo = await signIn(b, 'leo'), A = as(b, ana), L = as(b, leo); await A('sync'); await L('sync');
+  const { people } = await (await api('boards', { do: 'people', id: b.id })).json(); assert.deepEqual(people.map(p => p.email), ['ana@example.com', 'leo@example.com']);
+  assert.equal((await api('boards', { do: 'people', id: b.id }, b.link)).status, 401); assert.doesNotMatch(await (await L('sync', { since: 0 })).text(), /@example/); // emails are for the owner only
+  await api('boards', { do: 'person', id: b.id, sub: 's-ana', out: true }); const r = await A('sync'); assert.equal(r.status, 403); assert.equal((await r.json()).code, 'removed'); assert.equal((await L('sync')).status, 200);
+  await api('boards', { do: 'person', id: b.id, sub: 's-ana', out: false }); assert.equal((await A('sync')).status, 200);
+});
+test('sign-in: forged, replayed and borrowed replies are refused', async () => {
+  const b = await locked(), w = await signIn(b, 'ana');
+  assert.match((await fetch(w.back, { redirect: 'manual' })).headers.get('location'), /=expired/); // someone else's browser
+  assert.match((await fetch(U + '/api/google/callback?code=x&state=abc.def', { redirect: 'manual' })).headers.get('location'), /=expired/);
+  const [p, m] = w.jar.tack_who.split('.'), forged = Buffer.from(JSON.stringify({ ...JSON.parse(Buffer.from(p, 'base64url')), sub: 's-leo', name: 'Leo Park' })).toString('base64url');
+  assert.equal((await as(b, { head: () => ({ Cookie: `tack_who=${forged}.${m}` }) })('sync')).status, 401);
+  assert.match((await signIn(b, 'none')).to, /signin=declined/);
+  assert.equal((await boardApi(b.id, b.link + '.' + '0'.repeat(40))('sync')).status, 401); // made-up owner part
+});
+test('calendar: connect, read, survive a lost permission, disconnect', async () => {
+  const start = h => fetch(U + '/api/google/start', { method: 'POST', headers: { ...h, Authorization: 'Bearer k' } }), day = async f => (await api('calendar', { fresh: f })).json();
+  assert.equal((await api('google/start', {}, 'nope')).status, 401); assert.deepEqual((await day()).connected, false);
+  google.user = 'maya'; google.partial = true; assert.equal((await browse(start)).to, '/#cal=partial'); google.partial = false; assert.equal((await browse(start)).to, '/#cal=ok');
+  await api('sync', { changes: [item('settings', { tz: 'UTC' })] }); const d = await day(true); assert.equal(d.email, 'maya@example.com');
+  assert.deepEqual(d.events.map(e => e.title), ['Moving day', 'Study group', 'Team sync']); // no declined, no duplicate
+  assert.doesNotMatch(JSON.stringify(d) + await (await api('sync', { since: 0 })).text(), /"ref"/); // the permission never leaves the server
+  const n = google.calls.length; await day(); assert.equal(google.calls.length, n); // cached
+  google.lost = true; await api('google/disconnect'); google.lost = false; assert.equal(google.revoked, 1); assert.equal((await day(true)).connected, false);
+  await browse(start); google.lost = true; const gone = await day(true); assert.deepEqual([gone.connected, gone.lost], [false, true]); google.lost = false;
 });

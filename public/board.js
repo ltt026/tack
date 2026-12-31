@@ -6,12 +6,13 @@ import { I, P, Text, Check, dayLabel, plural, copyText, isMobile, subscribe } fr
 
 const ls = { get: (k, d) => { try { return JSON.parse(localStorage.getItem('tack.' + k)) ?? d; } catch { return d; } }, set: (k, v) => { try { localStorage.setItem('tack.' + k, JSON.stringify(v)); } catch {} } };
 const ui = { me: ls.get('me', ''), open: '', only: false, toast: null }; let store, id, toastT;
+const link = t => t.split('.').slice(0, 3).join('.'); // the shareable part
 const go = o => { Object.assign(ui, o); draw(); };
 const toast = (msg, undo) => { clearTimeout(toastT); go({ toast: { msg, undo } }); toastT = setTimeout(() => go({ toast: null }), 6000); };
 const tz = () => store.items.get('board')?.v.tz || Intl.DateTimeFormat().resolvedOptions().timeZone;
 const today = () => wall(Date.now(), tz()).date, eq = (a, b) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
 const tasks = () => [...store.items.values()].filter(i => i.id !== 'board' && i.v.title && !i.v.del);
-const people = () => [...new Map([ui.me, ...tasks().flatMap(i => [i.v.to, i.v.by, i.v.doneBy])].filter(Boolean).map(n => [n.toLowerCase(), n])).values()].sort();
+const people = () => [...new Map([ui.me, ...store.state.people, ...tasks().flatMap(i => [i.v.to, i.v.by, i.v.doneBy])].filter(Boolean).map(n => [n.toLowerCase(), n])).values()].sort();
 
 const finish = i => { const v = i.v; store.put(i.id, v.done ? { done: 0 } : { done: Date.now(), doneBy: ui.me, ...(v.to ? {} : { to: ui.me }) }); if (!v.done) toast('Done', () => store.put(i.id, { done: 0, to: v.to || '' })); };
 const claim = i => { const was = i.v.to || ''; store.put(i.id, { to: eq(was, ui.me) ? '' : ui.me }); };
@@ -52,6 +53,12 @@ function Hello() {
   return html`<main class="link"><h1>${store.items.get('board').v.name}</h1><p>What should the group call you? It shows on tasks you add, take or finish.</p>
     <form onSubmit=${e => { e.preventDefault(); if (n.trim()) { ls.set('me', n.trim()); go({ me: n.trim() }); } }}><input aria-label="Your name" placeholder="Your name" maxlength="40" value=${n} onInput=${e => setN(e.target.value)} autocomplete="given-name" /><button class="btn" disabled=${!n.trim()}>Open board</button></form></main>`;
 }
+const signout = async () => { await store.api('signout').catch(() => {}); location.reload(); };
+function SignIn() {
+  const said = new URLSearchParams(ui.query).get('signin'), [err, setErr] = useState({ declined: 'You need to sign in to open this board.', expired: 'That took too long. Try again.', failed: "Google sign-in didn't work. Try again." }[said] || '');
+  const start = async () => { save(); const r = await store.api('signin').catch(() => null); if (!r?.ok) return setErr(r?.status === 503 ? "Google sign-in isn't set up here. Tell the board's owner." : "Can't reach the board. Check your connection."); location.href = (await r.json()).url; };
+  return html`<main class="link"><h1>Shared board</h1><p>The owner asks people to sign in, so everyone knows who took what. The board gets your name and email, nothing else.</p><p><button class="btn" onClick=${start}>Sign in with Google</button></p>${err && html`<p class="bad" role="alert">${err}</p>`}</main>`;
+}
 function Paste({ problem }) {
   const [v, setV] = useState(''), [err, setErr] = useState(problem || '');
   return html`<main class="link"><h1>Shared board</h1><p>Paste the board link you were sent.</p><form onSubmit=${e => { e.preventDefault(); const t = token(v); if (!t) return setErr("That isn't a board link."); location.hash = t; location.reload(); }}><input aria-label="Board link" value=${v} onInput=${e => setV(e.target.value)} autocomplete="off" /><button class="btn" disabled=${!v.trim()}>Open</button></form>${err && html`<p class="bad" role="alert">${err}</p>`}</main>`;
@@ -65,27 +72,30 @@ async function remind() {
 }
 function Board() {
   const b = store.items.get('board');
-  if (store.state.pendingAuth) return html`<${Paste} problem="That link was turned off. Ask for the new one." />`;
+  if (store.state.pendingAuth) return store.state.why === 'signin' ? html`<${SignIn} />` : html`<${Paste} problem=${store.state.why === 'removed' ? 'You were removed from this board.' : 'That link was turned off. Ask for the new one.'} />`;
+  if (store.state.me && ui.me !== store.state.me) ui.me = store.state.me; // signed in: Google says who you are
   if (!b) return html`<main class="link"><p>${store.state.status === 'offline' && ui.tried ? "Can't reach the board. Check your connection." : 'Opening the board'}</p></main>`;
   if (!ui.me) return html`<${Hello} />`;
   document.title = b.v.name;
   const all = tasks().filter(i => !ui.only || eq(i.v.to, ui.me)), order = (a, c) => (c.v.pri || 0) * !c.v.due - (a.v.pri || 0) * !a.v.due || byWhen(a, c);
   const free = all.filter(i => !i.v.done && !i.v.to).sort(order), doing = all.filter(i => !i.v.done && i.v.to).sort((a, c) => eq(c.v.to, ui.me) - eq(a.v.to, ui.me) || order(a, c)), done = all.filter(i => i.v.done).sort((a, c) => c.v.done - a.v.done);
-  const here = Intl.DateTimeFormat().resolvedOptions().timeZone, share = () => { const url = location.origin + '/board#' + store.state.key; if (isMobile && navigator.share) navigator.share({ title: b.v.name, url }).catch(() => {}); else copyText(url, 'Link copied', toast); };
+  const here = Intl.DateTimeFormat().resolvedOptions().timeZone, share = () => { const url = location.origin + '/board#' + link(store.state.key); if (isMobile && navigator.share) navigator.share({ title: b.v.name, url }).catch(() => {}); else copyText(url, 'Link copied', toast); };
   return html`<div class="board"><header class="top">${ls.get('owner', 0) ? html`<a class="ic" href="/" aria-label="Back to Tack"><${I} d=${P.back} /></a>` : ''}<h1><${Text} aria-label="Board name" maxlength="80" value=${b.v.name} save=${x => x.trim() && store.put('board', { name: x.trim() })} /></h1><button class="lnk" onClick=${share}>Share</button></header>
-    <div class="bbar"><button aria-pressed=${ui.only} onClick=${() => go({ only: !ui.only })}>Only mine</button><button onClick=${() => { const n = prompt('Your name on this board', ui.me)?.trim().slice(0, 40); if (n) { ls.set('me', n); go({ me: n }); } }}>You're ${ui.me}</button>${ls.get('boardPush', {})[id] !== ui.me && html`<button onClick=${remind}>Remind me</button>`}
+    <div class="bbar"><button aria-pressed=${ui.only} onClick=${() => go({ only: !ui.only })}>Only mine</button>${store.state.me ? html`<button title="Sign out" onClick=${() => confirm('Sign out of this board?') && signout()}>${ui.me}</button>` : html`<button onClick=${() => { const n = prompt('Your name on this board', ui.me)?.trim().slice(0, 40); if (n) { ls.set('me', n); go({ me: n }); } }}>You're ${ui.me}</button>`}${ls.get('boardPush', {})[id] !== ui.me && html`<button onClick=${remind}>Remind me</button>`}
       ${store.state.status === 'offline' && html`<span class="hint">Offline${store.dirty.size ? ', saved here' : ''}</span>`}${store.tooBig.size > 0 && html`<span class="bad">Board is full, or a task is too long to share</span>`}${epochOf(today(), '12:00', here) !== epochOf(today(), '12:00', tz()) && html`<span class="hint">Times are in ${tz().split('/').pop().replace(/_/g, ' ')} time</span>`}</div>
     <div class="scroll cols"><${Column} name="Up for grabs" list=${free} empty="Nothing waiting for an owner." /><${Column} name="In progress" list=${doing} empty="Nobody has taken anything yet." /><${Column} name="Done" list=${done.slice(0, 50)} total=${done.length} empty="Finished tasks land here." /></div>
     <${Add} /><datalist id="people">${people().map(p => html`<option value=${p} />`)}</datalist>
     ${ui.toast && html`<div class="toast" role="status">${ui.toast.msg}${ui.toast.undo && html`<button onClick=${() => { const u = ui.toast.undo; go({ toast: null }); u(); }}>Undo</button>`}</div>`}</div>`;
 }
-const token = s => s.match(/[a-f0-9]{20}\.\d{1,6}\.[a-f0-9]{40}/)?.[0];
+const token = s => s.match(/[a-f0-9]{20}\.\d{1,6}\.[a-f0-9]{40}(\.[a-f0-9]{40})?/)?.[0];
+const save = () => { const { [id]: _, ...rest } = ls.get('boards', {}); ls.set('boards', { ...rest, [id]: store.state.key }); };
 const root = document.getElementById('app'), draw = () => render(store ? html`<${Board} />` : html`<${Paste} />`, root);
 (async () => {
-  const saved = ls.get('boards', {}), t = token(location.hash) || saved[new URLSearchParams(location.search).get('b')] || Object.values(saved).at(-1);
+  ui.query = location.search; const saved = ls.get('boards', {}); let t = token(location.hash) || saved[new URLSearchParams(location.search).get('b')] || Object.values(saved).at(-1);
   if ('serviceWorker' in navigator) { navigator.serviceWorker.register('/sw.js'); navigator.serviceWorker.addEventListener('message', e => { if (e.data.url || e.data.open !== undefined) location.href = e.data.url || '/#t=' + e.data.open; }); }
   if (!t) return draw();
-  id = t.split('.')[0]; history.replaceState(null, '', '/board#' + t); addEventListener('hashchange', () => location.reload());
-  store = createStore('tack-b-' + id, `/api/b/${id}/`); store.state.key = t; store.onChange(draw); await store.open(); store.setKey(t); draw();
-  await store.sync(); ui.tried = true; if (!store.state.pendingAuth) { const { [id]: _, ...rest } = ls.get('boards', {}); ls.set('boards', { ...rest, [id]: t }); } draw(); setInterval(draw, 30000);
+  id = t.split('.')[0]; if (saved[id]?.startsWith(link(t))) t = saved[id]; // the owner's own device
+  history.replaceState(null, '', '/board#' + link(t)); addEventListener('hashchange', () => location.reload());
+  store = createStore('tack-b-' + id, `/api/b/${id}/`); store.state.key = t; if (t !== link(t)) store.state.hello = () => ({ me: ui.me }); store.onChange(draw); await store.open(); store.setKey(t); draw();
+  await store.sync(); ui.tried = true; if (!store.state.pendingAuth) save(); draw(); setInterval(draw, 30000);
 })();

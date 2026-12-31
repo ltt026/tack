@@ -29,6 +29,7 @@ You host it yourself for free, and the language model is a small one running on 
 | **People to chase** | Track who you're waiting on, when to nudge them, and draft the message |
 | **Research leads** | Suggested searches rather than links, because small models invent links |
 | **Shared boards** | Send a link, and your group can take, add and finish tasks with no account |
+| **Google Calendar** | Today's events above your tasks, and how much free time is left |
 | **Import** | Brings in Google Tasks, and exports a backup of everything |
 
 ## Typing tasks
@@ -56,6 +57,8 @@ Open **Boards**, name one and send the link. Anyone who opens it types their nam
 On a board, `buy ice @Leo friday` gives the task to Leo. People who choose **Remind me** are only reminded about tasks with their name on them.
 
 Anyone with the link can change or delete tasks on that board, so share it only with the group. They can't see your own list or other boards. **New link** turns the old one off.
+
+**Signing in.** With [Google set up](#google-setup), a board can require people to sign in with Google. Names then come from Google, so nobody can write as someone else, and you can remove one person without changing the link. You see people's emails; the rest of the board only sees names.
 
 ## Set up
 
@@ -86,6 +89,27 @@ In Tack's Settings choose **Connect LM Studio** and allow local network access w
 
 **Siri.** Settings, **Add by voice** has the steps for a Shortcut.
 
+## Google setup
+
+Optional. One free Google project adds both Google Calendar and sign-in for boards. It takes about 10 minutes.
+
+1. In [Google Cloud](https://console.cloud.google.com/projectcreate), create a project called Tack.
+2. Turn on the [Google Calendar API](https://console.cloud.google.com/apis/library/calendar-json.googleapis.com) for it.
+3. Open [Google Auth Platform](https://console.cloud.google.com/auth/overview) and choose **Get started**. Name the app Tack, use your own email, and pick **External**.
+4. Under **Audience**, choose **Publish app**. If you leave it on Testing, Google disconnects your calendar every 7 days.
+5. Under **Clients**, create a client of type **Web application**. Add this authorized redirect URI, with your own Tack address:
+
+   ```
+   https://YOUR-TACK-ADDRESS/api/google/callback
+   ```
+
+6. Run `./google.sh` and paste the client ID and secret when it asks.
+7. In Tack, open Settings and choose **Connect Google Calendar**. Tick both calendar boxes.
+
+Google shows an "unverified app" warning when you connect the calendar, because the project is your own and Google hasn't reviewed it. Choose **Advanced** to continue. People signing in to a board only share their name and email.
+
+Tack reads the calendars you have ticked in Google Calendar. It can't add or change events.
+
 ## How it works
 
 ```mermaid
@@ -99,7 +123,7 @@ flowchart LR
 
 - **Phones don't run the model.** Asking for a plan marks the task. The next time Tack is open on the Mac, it runs the model and syncs the answer back.
 - **Edits merge field by field.** Change the title on one device and the date on another, and both survive. Steps merge one by one.
-- **Every board is stored apart.** Each has its own storage and its own signed link, so a board link can't open anything else.
+- **Every board is stored apart.** Each has its own storage and its own signed link, so a board link can't open anything else. Your own devices carry a second signature that marks you as the owner.
 - **Times follow you.** A 5pm task stays 5pm when you change time zones.
 - **No framework build.** Plain JavaScript with Preact, plus one Durable Object that stores tasks in SQLite.
 
@@ -112,12 +136,15 @@ flowchart LR
 | `public/ai.js` | Prompts, model connection and request queue |
 | `public/core.js` | Dates, quick-add parsing, merging, reminder times |
 | `src/worker.js` | Server: sync, pairing, reminders |
+| `src/google.js` | Google sign-in and calendar reading |
 | `src/board.js` | Rules for what a board accepts |
 | `src/push.js` | Encrypted push notifications |
 
 ## Privacy
 
 Tasks are stored in your Cloudflare account and on your linked devices. They are not end-to-end encrypted, so Cloudflare could technically read them. Task text sent to the model stays on your computer.
+
+If you connect Google Calendar, the permission is kept on your server and never sent to a browser. **Disconnect** in Settings cancels it with Google. Today's events are also kept on each device so they show offline.
 
 `setup.sh` creates `.sync-key`, which unlocks your tasks. Git ignores it. Keep a copy, and don't share it.
 
@@ -135,7 +162,7 @@ npm test      # about 5 minutes, because it waits for real reminders
 
 Run `./setup.sh` again to publish changes.
 
-**Status:** new. Screenshots show sample tasks and sample AI text. The tests cover sync, pairing, reminders, boards and parsing against a local server. It hasn't had much use on real devices yet.
+**Status:** new. Screenshots show sample tasks and sample AI text. The tests cover sync, pairing, reminders, boards and parsing against a local server, and Google against a stand-in. It hasn't had much use on real devices yet.
 
 Known bugs and plans are in [TODO.md](TODO.md).
 

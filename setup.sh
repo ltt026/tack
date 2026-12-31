@@ -17,6 +17,7 @@ URL=$(node -e 'for(const l of require("fs").readFileSync(process.argv[1],"utf8")
 rm -f "$OUT"
 [ -n "$URL" ] || { read -rp "Paste the https://... address printed above: " URL; }
 case "$URL" in https://*) ;; *) URL="https://$URL";; esac
+echo "${URL%/}" > .tack-url
 echo; echo "Tack is at $URL"; echo "Opening it, already linked, in Chrome. Add other devices from its Settings."
 sleep 3
 LINK="${URL%/}/#k=$(cat .sync-key)"

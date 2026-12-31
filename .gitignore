@@ -3,3 +3,4 @@ node_modules
 .sync-key
 .dev.vars
 public/vendor/web-llm.js
+.tack-url
