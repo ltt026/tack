@@ -122,6 +122,8 @@ Run `./setup.sh` again to publish changes.
 
 **Status:** new. Screenshots show sample tasks and sample AI text. The tests cover sync, pairing, reminders and parsing against a local server. It hasn't had much use on real devices yet.
 
+Known bugs and plans are in [TODO.md](TODO.md).
+
 ## License
 
 [MIT](LICENSE)
