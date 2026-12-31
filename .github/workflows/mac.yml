@@ -1,0 +1,43 @@
+# Builds the Mac app, tests it in a real window, and publishes the download if the tests pass.
+name: Mac app
+on:
+  push:
+    branches: [main]
+    paths: ['mac/**', 'public/**', 'src/**', '.github/workflows/mac.yml']
+  workflow_dispatch:
+permissions:
+  contents: write # to publish the download and the mac-test branch
+concurrency: { group: mac, cancel-in-progress: true }
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm }
+      - run: npm ci --no-fund --no-audit
+      - name: Test the app against a local server
+        run: |
+          set -o pipefail
+          SWIFT_FLAGS=-DTESTING mac/build.sh 2>&1 | tee result.txt
+          node test/fake-lm.mjs &
+          npx wrangler dev --port 8787 --ip 127.0.0.1 --var SYNC_KEY:citest > wrangler.log 2>&1 &
+          for i in $(seq 60); do curl -s -o /dev/null http://127.0.0.1:8787/ && break; sleep 1; done
+          TACK_SERVER=http://127.0.0.1:8787 TACK_KEY=citest TACK_TEST=$PWD/mac/test.js TACK_SHOT=$PWD/shot.png perl -e 'alarm 150; exec @ARGV' mac/build/Tack.app/Contents/MacOS/Tack 2>&1 | tee -a result.txt
+          grep -q '^OK ' result.txt && ! grep -q FAIL result.txt
+      - name: Save the result to the mac-test branch
+        if: always()
+        run: |
+          mkdir out; for f in result.txt shot.png wrangler.log; do [ ! -f $f ] || cp $f out/; done
+          cd out && git init -q -b mac-test && git add -A
+          git -c user.name=github-actions -c user.email=github-actions@github.com commit -qm "Mac test result for ${GITHUB_SHA::7}: ${{ job.status }}"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" mac-test
+      - name: Build the download
+        env: { VERSION: '${{ github.run_number }}' }
+        run: mac/build.sh
+      - name: Publish it
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          gh release delete mac --yes --cleanup-tag 2>/dev/null || true
+          gh release create mac mac/build/Tack.dmg --target "$GITHUB_SHA" --title "Tack for Mac 1.0.${{ github.run_number }}" --notes "Needs macOS 13 or newer, on Apple silicon or Intel. This build isn't notarized by Apple, so see the README before the first launch."

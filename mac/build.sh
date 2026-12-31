@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 OUT=build; APP="$OUT/Tack.app"; rm -rf "$OUT"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/web"
-for ARCH in arm64 x86_64; do swiftc -O -swift-version 5 -target "$ARCH-apple-macos13.0" main.swift -o "$OUT/Tack-$ARCH"; done
+for ARCH in arm64 x86_64; do swiftc -O -swift-version 5 ${SWIFT_FLAGS:-} -target "$ARCH-apple-macos13.0" main.swift -o "$OUT/Tack-$ARCH"; done
 lipo -create "$OUT/Tack-arm64" "$OUT/Tack-x86_64" -output "$APP/Contents/MacOS/Tack"; strip "$APP/Contents/MacOS/Tack"; rm "$OUT"/Tack-*
 cp Info.plist "$APP/Contents/"
 [ -z "${VERSION:-}" ] || { plutil -replace CFBundleVersion -string "$VERSION" "$APP/Contents/Info.plist"; plutil -replace CFBundleShortVersionString -string "1.0.$VERSION" "$APP/Contents/Info.plist"; }

@@ -7,6 +7,9 @@ import UserNotifications
 import WebKit
 
 let store = UserDefaults.standard
+#if TESTING // only in the copy GitHub tests, never in the download
+let env = ProcessInfo.processInfo.environment
+#endif
 
 /// Serves tack://app/... from the bundle, and passes /api and /lm on without browser cross-site limits.
 final class Files: NSObject, WKURLSchemeHandler {
@@ -54,6 +57,9 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
   let files = Files()
 
   func applicationDidFinishLaunching(_ n: Notification) {
+    #if TESTING
+    store.set(env["TACK_SERVER"]!, forKey: "server")
+    #endif
     menus()
     window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
     window.title = "Tack"; window.minSize = NSSize(width: 380, height: 420); window.isReleasedWhenClosed = false; window.center(); window.setFrameAutosaveName("main")
@@ -73,6 +79,19 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     if #available(macOS 13.3, *) { web.isInspectable = true }
     window.contentView = web; window.backgroundColor = NSColor(name: nil) { $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? NSColor(red: 0.059, green: 0.082, blue: 0.094, alpha: 1) : NSColor(red: 0.953, green: 0.965, blue: 0.969, alpha: 1) }
     web.load(URLRequest(url: URL(string: "tack://app/")!)); window.makeFirstResponder(web)
+    #if TESTING
+    DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [self] in
+      let test = try! String(contentsOfFile: env["TACK_TEST"]!, encoding: .utf8)
+      web.callAsyncJavaScript(test, arguments: ["key": env["TACK_KEY"]!], in: nil, in: .page) { r in
+        switch r { case .success(let v): print("RESULT \(v ?? "")"); case .failure(let e): print("RESULT FAIL \((e as NSError).userInfo)") }
+        print("menu bar: \(self.bar.button?.title ?? "-"), window open: \(self.window.isVisible)")
+        self.web.takeSnapshot(with: nil) { img, _ in
+          if let t = img?.tiffRepresentation, let b = NSBitmapImageRep(data: t)?.representation(using: .png, properties: [:]) { try? b.write(to: URL(fileURLWithPath: env["TACK_SHOT"]!)) }
+          fflush(stdout); exit(0)
+        }
+      }
+    }
+    #endif
   }
 
   // ---- first run ----
@@ -82,7 +101,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     while true {
       guard a.runModal() == .alertFirstButtonReturn else { if sender == nil { NSApp.terminate(nil) }; return }
       var s = f.stringValue.trimmingCharacters(in: .whitespacesAndNewlines); if !s.contains("://") { s = "https://" + s }
-      if let u = URL(string: s), let h = u.host, u.scheme == "https" || h == "localhost" { store.set("\(u.scheme!)://\(h)\(u.port.map { ":\($0)" } ?? "")", forKey: "server"); return load() }
+      if let u = URL(string: s), let h = u.host, u.scheme == "https" || h == "localhost" || h == "127.0.0.1" { store.set("\(u.scheme!)://\(h)\(u.port.map { ":\($0)" } ?? "")", forKey: "server"); return load() }
       a.informativeText = "That doesn't look like a web address. It should start with https://"
     }
   }
