@@ -10,7 +10,11 @@ A daily review adds to this file. Tick things off, reorder or reword them freely
 
 Each one was reproduced against the current code.
 
-None known right now.
+- [ ] **Reminders can stop without any sign.** If a push subscription expires, the server drops it but Settings still says "On". Check with the server each time the app opens, and subscribe again if needed. (S)
+- [ ] **Edits can be lost after storage drops out.** Browsers, iOS above all, can close the app's local database in the background. After that, every edit fails until the app is reloaded. Reopen the database and retry in `sync.js`. (M)
+- [ ] **A wrong clock blocks later edits.** If a device whose clock runs fast edits a task offline, it ignores newer edits to that field until its clock catches up. After a sync, take the server's version of the timestamp in `sync.js`. (S)
+- [ ] **Two AI computers do the same job twice.** With Chrome and the Mac app both connected to LM Studio, a plan gets every step twice. Claim a job on the server before running it. (M)
+- [ ] **A blank page when storage is blocked,** as in some private windows. Show a message instead. (S)
 
 ## Before v1.0.0
 
@@ -20,6 +24,7 @@ The first production release: a GitHub release tagged `v1.0.0`. The automatic Ma
 - [ ] **A stable way for other apps to use tasks.** `/api/add` can already add one. Add reading open tasks, optionally for one list, and finishing a task by id. Keep `/api/sync` for Tack itself, so it can still change (M)
 - [ ] Describe those calls in `docs/API.md`, with a version in the address and a promise not to break it (S)
 - [ ] Tests for those calls: wrong key, removed key, finishing the same task twice, and finishing a repeating task (S)
+- [ ] Clear everything under Bugs
 - [ ] Finish "Run on a real iPhone, iPad and live Cloudflare" and "Connect a real Google account" under Checks
 - [ ] Tag `v1.0.0` and list what changed (S)
 
