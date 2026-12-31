@@ -14,6 +14,7 @@ None known right now.
 
 ## Speed and efficiency
 
+- [ ] **Very long lists are still a bit slow.** Drawing 100 tasks at a time cut a change with 3,000 tasks from about 370 to 180 ms on a test machine. Find what takes the rest; working out today's date once per redraw is a good first try. (S)
 - [ ] Pasting many lines asks the model for a plan for each longer one. Plan pasted tasks only when opened or asked. (S)
 - [ ] Deleted and finished tasks are kept forever and load on every start. Archive old ones on the server, load them only in Done and search. (M)
 - [ ] The pending-AI check scans every task on each change. Keep a small set of waiting ids. (S)
