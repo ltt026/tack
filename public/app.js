@@ -3,10 +3,13 @@ import * as C from './core.js';
 import { items, put, settings, state, onChange, open as openDb, sync, link, api, uid, local, emit, dirty, tooBig } from './store.js';
 import { I, P, Text, Check, dayLabel, plural, copyText, isMobile, installed, subscribe } from './parts.js';
 import { boards, boardTasks, newBoard, boardAction, boardCall, boardLink, sendTo, finishBoardTask, startBoards, joinPush } from './boards.js';
-import { cal, left, freeMinutes, startCalendar, loadCalendar, connectCalendar, disconnectCalendar } from './calendar.js';
+import { suggest, findTime, slotsOn, toMin, toTime } from './plan.js';
+import { Calendar } from './day.js';
+import { cal, left, freeMinutes, eventsOn, startCalendar, loadCalendar, connectCalendar, disconnectCalendar } from './calendar.js';
+import { home } from './sync.js';
 import { ai, connect, start as startAi, want, pending, KINDS, fromSuggestion, BROWSER_MODEL } from './ai.js';
 
-const ui = { view: 'now', list: '', sel: '', q: '', toast: null, settings: false };
+const ui = { view: 'now', list: '', sel: '', q: '', toast: null, settings: false, day: '', week: local.get('week', 0) };
 const go = o => { Object.assign(ui, o); emit(); };
 const today = () => C.wall(Date.now(), settings().tz).date;
 const tasks = () => [...items.values()].filter(i => i.id !== 'settings' && !i.v.del && i.v.title);
@@ -26,7 +29,7 @@ function toggle(id) {
   const ch = { done: Date.now() }; let back;
   if (v.rep) {
     const r = back = C.roll(v, today()), nid = `${id.split('~')[0]}~${r.on}`; // same id on every device, so no duplicates
-    const { done, rolled, next, msg, ...keep } = v, { on, ...dates } = r; for (const k of KINDS) delete keep[k];
+    const { done, rolled, next, msg, slots, ...keep } = v, { on, ...dates } = r; for (const k of KINDS) delete keep[k];
     put(nid, { ...keep, ...dates, del: 0, done: 0, steps: C.steps(v).map(s => ({ ...s, d: 0 })), created: Date.now() }); ch.rolled = nid;
   } else if (settings().autoNext && !v.next) ch.wNext = Date.now();
   put(id, ch);
@@ -46,6 +49,22 @@ function accept(id, s) {
 }
 const dismiss = (id, s) => put(id, { next: items.get(id).v.next.filter(x => x.id !== s.id) });
 
+// ---------- finding time ----------
+const skipped = d => local.get('skip', {})[d] || [];
+const planFor = d => suggest(tasks(), eventsOn(d), { d, now: Date.now(), tz: settings().tz, from: settings().dayFrom, to: settings().dayTo, skip: skipped(d) });
+const tidy = (v, d) => (v.slots || []).filter(s => s.d >= today() && (!d || s.d !== d)); // forget times that have passed
+function acceptPlan(d, only) {
+  const by = {}; for (const s of planFor(d).slots) if (!only || s.id === only) (by[s.id] ||= []).push({ d, s: s.s, m: s.m });
+  const was = Object.keys(by).map(id => [id, items.get(id).v.slots || []]); for (const id in by) put(id, { slots: [...tidy(items.get(id).v, d), ...by[id]] });
+  toast(only ? 'Planned' : `${plural(was.length, 'task')} planned`, () => was.forEach(([id, slots]) => put(id, { slots })));
+}
+const skipIdea = (d, id) => { const all = local.get('skip', {}); local.set('skip', { ...Object.fromEntries(Object.entries(all).filter(([k]) => k >= today())), [d]: [...(all[d] || []), id] }); emit(); };
+function planOne(id) {
+  const i = items.get(id), was = i.v.slots || [], s = settings(), found = findTime(i, tasks(), eventsOn, { now: Date.now(), tz: s.tz, from: s.dayFrom, to: s.dayTo });
+  if (!found) return toast('No room for it in the next 7 days'); put(id, { slots: found }); toast(`Planned for ${dayName(found[0].d)} ${found[0].s}`, () => put(id, { slots: was }));
+}
+const setSlot = (id, n, o) => put(id, { slots: items.get(id).v.slots.map((s, k) => k === n ? { ...s, ...o } : s) });
+
 // ---------- words ----------
 const dayName = d => dayLabel(d, today());
 const when = v => [v.due && dayName(v.due), v.time].filter(Boolean).join(' ') || (v.chase ? dayName(v.chase) : 'no date');
@@ -62,7 +81,8 @@ function Row({ it }) {
   if (it.b) return html`<${BoardRow} it=${it} />`;
   const { id, v } = it, t = today(), late = !v.done && v.due && (v.due < t || (v.due === t && v.time && v.time < C.wall(Date.now(), settings().tz).time)), chase = !v.done && v.who && v.chase && !v.due;
   const step = C.nextStep(v), st = C.steps(v), waiting = KINDS.some(k => v[k]);
-  const time = v.done ? '' : ui.view === 'ahead' && !ui.q ? v.time || '' : v.due === t ? v.time || (ui.view === 'now' && !ui.q ? '' : 'Today') : v.due ? dayName(v.due) : chase && !(ui.view === 'now' && v.chase === t) ? dayName(v.chase) : '';
+  const planned = !v.done && ui.view === 'now' && !(v.due === t && v.time) && slotsOn(v, t)[0];
+  const time = v.done ? '' : planned ? planned.s : ui.view === 'ahead' && !ui.q ? v.time || '' : v.due === t ? v.time || (ui.view === 'now' && !ui.q ? '' : 'Today') : v.due ? dayName(v.due) : chase && !(ui.view === 'now' && v.chase === t) ? dayName(v.chase) : '';
   return html`<li class=${`row ${ui.sel === id ? 'sel' : ''} ${v.done ? 'done' : ''} p${v.pri || 0}`} data-id=${id}>
     <span class=${`t ${late ? 'late' : ''} ${chase ? 'chase' : ''}`}>${time}</span>
     <${Check} v=${v} onClick=${() => toggle(id)} />
@@ -85,9 +105,10 @@ function Group({ name, list, tone, more }) {
 function Today() {
   const list = left(), free = freeMinutes(list), tz = settings().tz, need = tasks().filter(i => ['late', 'today'].includes(C.bucket(i.v, today()))).reduce((n, i) => n + (i.v.est || 0), 0), now = Date.now();
   if (cal.lost) return html`<p class="status">Google Calendar was disconnected. <button class="lnk" onClick=${() => go({ settings: true, sel: '' })}>Connect it again</button></p>`;
-  if (!cal.connected || (!list.length && !need)) return null;
+  const idea = planFor(today()).slots[0], pick = idea && items.get(idea.id)?.v, tip = pick && html`<p class="fit">Good time for <b>${pick.title}</b>: ${idea.s}, ${mins(idea.m)}. <button class="lnk" onClick=${() => acceptPlan(today(), idea.id)}>Plan it</button> <button class="lnk" onClick=${() => go({ view: 'day', day: '' })}>See the day</button></p>`;
+  if (!cal.connected || (!list.length && !need)) return tip ? html`<section class="cal">${tip}</section>` : null;
   return html`<section class="cal">${list.length > 0 && html`<h2>Calendar<span>${list.length}</span></h2><ul class="rows">${list.map(e => html`<li class=${`ev ${!e.day && e.start <= now ? 'on' : ''}`}><span class="t">${e.day ? 'all day' : C.wall(e.start, tz).time}</span><a class="ti" href=${e.url || null} target="_blank" rel="noreferrer">${e.title}</a><span class="sub">${[!e.day && `until ${C.wall(e.end, tz).time}`, e.where].filter(Boolean).join(', ')}</span></li>`)}</ul>`}
-    ${free !== null && html`<p class="fit">About ${mins(free)} free before 22:00.${need ? ` Today's planned tasks need about ${mins(need)}.` : ''}</p>`}</section>`;
+    ${free !== null && html`<p class="fit">About ${mins(free)} free before ${settings().dayTo}.${need ? ` Today's planned tasks need about ${mins(need)}.` : ''}</p>`}${tip}</section>`;
 }
 function groups() {
   const t = today(), all = tasks(), q = ui.q.toLowerCase(), inList = all.filter(i => !ui.list || i.v.list === ui.list);
@@ -101,14 +122,14 @@ function groups() {
       ['Just added', any.slice(3).filter(i => now - (i.v.created || 0) < 6e5).sort((x, y) => y.v.created - x.v.created)]];
   }
   if (ui.view === 'ahead') {
-    const by = {}; for (const i of [...open, ...mine].filter(i => i.v.due && i.v.due > t).sort(C.byWhen)) (by[i.v.due] ||= []).push(i);
-    return [...Object.entries(by).map(([d, l]) => [dayName(d), l]), ['No date', open.filter(i => !i.v.due && !(i.v.who && i.v.chase))]];
+    const by = {}; const at = i => i.v.due || (i.v.slots || []).map(s => s.d).filter(d => d > t).sort()[0]; for (const i of [...open, ...mine].filter(i => at(i) > t).sort((a, b) => at(a).localeCompare(at(b)) || C.byWhen(a, b))) (by[at(i)] ||= []).push(i);
+    return [...Object.entries(by).map(([d, l]) => [dayName(d), l]), ['No date', open.filter(i => !at(i) && !(i.v.who && i.v.chase))]];
   }
   if (ui.view === 'waiting') {
     const by = {}; for (const i of open.filter(i => i.v.who).sort((a, b) => (a.v.chase || '9').localeCompare(b.v.chase || '9'))) (by[i.v.who] ||= []).push(i);
     return Object.entries(by).map(([w, l]) => [w, l, 'chase']);
   }
-  if (ui.view === 'boards') return [];
+  if (ui.view === 'boards' || ui.view === 'day') return [];
   const by = {}; for (const i of inList.filter(i => i.v.done).sort((a, b) => b.v.done - a.v.done).slice(0, 200)) (by[dayName(C.wall(i.v.done, settings().tz).date)] ||= []).push(i);
   return Object.entries(by);
 }
@@ -155,6 +176,9 @@ function Detail({ it }) {
         <label>Nudge them<input type="date" value=${v.chase || ''} disabled=${!v.who} onChange=${e => set({ chase: e.target.value })} /></label>
       </div>
       ${v.time && v.rem !== -1 && html`<label class="chkl"><input type="checkbox" checked=${!!v.nag} onChange=${e => set({ nag: e.target.checked ? 1 : 0 })} />Keep reminding me until it's done</label>`}
+
+      ${!v.done && html`<h3>Time for it</h3>${(v.slots || []).map((s, n) => html`<div class="slot"><input type="date" aria-label="Planned date" value=${s.d} onChange=${e => C.isDate(e.target.value) && setSlot(id, n, { d: e.target.value })} /><input type="time" aria-label="Planned start" value=${s.s} onChange=${e => e.target.value && setSlot(id, n, { s: e.target.value })} /><select aria-label="Length" value=${String(s.m)} onChange=${e => setSlot(id, n, { m: +e.target.value })}>${[...new Set([15, 30, 45, 60, 90, 120, 180, 240, s.m])].sort((a, b) => a - b).map(m => html`<option value=${m}>${mins(m)}</option>`)}</select><button class="ic" aria-label="Remove planned time" onClick=${() => set({ slots: v.slots.filter((_, k) => k !== n) })}><${I} d=${P.x} /></button></div>`)}
+        <p class="acts"><button class="lnk" onClick=${() => planOne(id)}>${v.slots?.length ? 'Find another time' : 'Find a time'}</button><label class="needs">Takes <select value=${String(v.est || 0)} onChange=${e => set({ est: +e.target.value })}>${[...new Set([0, 15, 30, 45, 60, 90, 120, 180, 240, v.est || 0])].sort((a, b) => a - b).map(m => html`<option value=${m}>${m ? mins(m) : 'not sure'}</option>`)}</select></label></p>`}
 
       <h3>Plan${v.est ? html`<span>about ${mins(v.est)}</span>` : ''}</h3>
       <ul class="steps">${st.map((s, i) => html`<li key=${s.id} class=${s.d ? 'd' : ''}><input type="checkbox" checked=${!!s.d} aria-label=${s.t} onChange=${() => set({ steps: st.map(x => x.id === s.id ? { ...x, d: x.d ? 0 : 1 } : x) })} /><${Text} multi aria-label="Step" value=${s.t} save=${x => set({ steps: x.trim() ? st.map(y => y.id === s.id ? { ...y, t: x.trim() } : y) : st.filter(y => y.id !== s.id) })} /><button class="ic" aria-label="Remove step" onClick=${() => set({ steps: st.filter(x => x.id !== s.id) })}><${I} d=${P.x} /></button></li>`)}</ul>
@@ -215,10 +239,18 @@ function Settings() {
   const pair = async () => { const r = await api('pair').catch(() => null); if (!r?.ok) return toast("Couldn't reach the server"); const c = (await r.json()).code; setCode(c.slice(0, 4) + '-' + c.slice(4)); };
   return html`<aside class="pane" aria-label="Settings"><header><button class="ic" aria-label="Close" onClick=${() => go({ settings: false })}><${I} d=${P.back} /></button><strong>Settings</strong></header><div class="scroll set">
     <h3>Reminders on this device</h3>
-    <p>${on ? 'On. Timed tasks alert you here even when Tack is closed.' : 'Off on this device.'}</p>
-    <p class="acts">${on ? html`<button class="lnk" onClick=${() => api('push/test')}>Send a test</button><button class="lnk" onClick=${disablePush}>Turn off</button>` : html`<button class="btn" onClick=${enablePush}>Turn on reminders</button>`}</p>
+    ${globalThis.TACK ? html`<p>${local.get('notify', 0) ? 'On. macOS shows them even when Tack is closed.' : 'Off in this app.'} If they are also on in Chrome, turn those off so you don\'t get two.</p>
+      <p class="acts">${local.get('notify', 0) ? html`<button class="lnk" onClick=${() => { local.set('notify', 0); TACK.send('alerts', []); emit(); }}>Turn off</button>` : html`<button class="btn" onClick=${() => TACK.send('notify')}>Turn on reminders</button>`}</p>
+      <label class="chkl"><input type="checkbox" checked=${!!local.get('login', 0)} onChange=${e => { local.set('login', e.target.checked ? 1 : 0); TACK.send('login', e.target.checked); emit(); }} />Open Tack when I log in</label>
+      <p class="hint">Control Option T adds a task from anywhere.</p>` : html`<p>${on ? 'On. Timed tasks alert you here even when Tack is closed.' : 'Off on this device.'}</p>
+    <p class="acts">${on ? html`<button class="lnk" onClick=${() => api('push/test')}>Send a test</button><button class="lnk" onClick=${disablePush}>Turn off</button>` : html`<button class="btn" onClick=${enablePush}>Turn on reminders</button>`}</p>`}
     <label class="line">Morning summary<input type="time" value=${s.digest} onChange=${e => set({ digest: e.target.value })} /></label>
     <p class="hint">What's due, what's late and who to chase. Clear the time to turn it off.</p>
+
+    <h3>Your day</h3>
+    <label class="line">Plan tasks from<input type="time" value=${s.dayFrom} onChange=${e => e.target.value && e.target.value < s.dayTo && set({ dayFrom: e.target.value })} /></label>
+    <label class="line">until<input type="time" value=${s.dayTo} onChange=${e => e.target.value > s.dayFrom && set({ dayTo: e.target.value })} /></label>
+    <p class="hint">Tack only suggests times between these.</p>
 
     <h3>Local AI</h3>
     ${isMobile ? html`<p>Plans and follow-ups you ask for here are written by your Mac the next time Tack is open on it.${pending().length ? ` ${plural(pending().length, 'request')} waiting.` : ''}</p>` : html`
@@ -226,21 +258,21 @@ function Settings() {
       ${ai.note && html`<p class="bad">${ai.note}</p>`}
       ${ai.progress != null && html`<progress value=${ai.progress} aria-label="Downloading model"></progress>`}
       ${ai.mode === 'lmstudio' && ai.models.length > 1 && html`<label class="line">Model<select value=${ai.model} onChange=${e => { ai.model = e.target.value; local.set('aiModel', ai.model); emit(); }}>${ai.models.map(m => html`<option value=${m}>${m}</option>`)}</select></label>`}
-      <p class="acts">${ai.ready ? html`<button class="lnk" onClick=${() => connect('')}>Disconnect</button>` : html`<button class="btn" disabled=${!!ai.busy} onClick=${() => connect('lmstudio')}>${ai.busy === 'Connecting' ? 'Connecting' : 'Connect LM Studio'}</button><button class="lnk" disabled=${!!ai.busy} onClick=${() => connect('browser')}>Use a built-in model</button>`}</p>
-      ${!ai.ready && html`<p class="hint">LM Studio: run <code>lms server start --cors</code>. Built-in: downloads ${BROWSER_MODEL.split('-q')[0]} once, well over 1 GB, and runs in this window.</p>`}`}
+      <p class="acts">${ai.ready ? html`<button class="lnk" onClick=${() => connect('')}>Disconnect</button>` : html`<button class="btn" disabled=${!!ai.busy} onClick=${() => connect('lmstudio')}>${ai.busy === 'Connecting' ? 'Connecting' : 'Connect LM Studio'}</button>${!globalThis.TACK && html`<button class="lnk" disabled=${!!ai.busy} onClick=${() => connect('browser')}>Use a built-in model</button>`}`}</p>
+      ${!ai.ready && globalThis.TACK && html`<p class="hint">Start the server in LM Studio, or run <code>lms server start</code>.</p>`}${!ai.ready && !globalThis.TACK && html`<p class="hint">LM Studio: run <code>lms server start --cors</code>. Built-in: downloads ${BROWSER_MODEL.split('-q')[0]} once, well over 1 GB, and runs in this window.</p>`}`}
     <label class="chkl"><input type="checkbox" checked=${!!s.autoPlan} onChange=${e => set({ autoPlan: e.target.checked ? 1 : 0 })} />Draft a plan for bigger new tasks</label>
     <label class="chkl"><input type="checkbox" checked=${!!s.autoNext} onChange=${e => set({ autoNext: e.target.checked ? 1 : 0 })} />Suggest follow-ups when I finish something</label>
 
     <h3>Google Calendar</h3>
-    ${!cal.ready ? html`<p>Shows today's events above your tasks. It needs a one-time setup on your Mac: follow "Google setup" in the README.</p>` : cal.connected ? html`<p>Showing today's events from ${cal.email}. Tack can read your calendar but never change it.</p><p class="acts"><button class="lnk" onClick=${() => loadCalendar(true)}>Refresh</button><button class="lnk" onClick=${async () => toast(await disconnectCalendar() ? 'Disconnected' : "Couldn't reach the server")}>Disconnect</button></p>`
-      : html`<p>${cal.lost ? 'Google ended the connection. Connect again to bring your events back.' : "Shows today's events above your tasks. Tack only reads your calendar."}</p><p class="acts"><button class="btn" onClick=${async () => { if (!await connectCalendar()) toast("Couldn't reach the server"); }}>Connect Google Calendar</button></p>`}
+    ${!cal.ready ? html`<p>Shows your events and plans tasks around them. It needs a one-time setup on your Mac: follow "Google setup" in the README.</p>` : cal.connected ? html`<p>Showing events from ${cal.email}. Tack can read your calendar but never change it.</p><p class="acts"><button class="lnk" onClick=${() => loadCalendar(true)}>Refresh</button><button class="lnk" onClick=${async () => toast(await disconnectCalendar() ? 'Disconnected' : "Couldn't reach the server")}>Disconnect</button></p>`
+      : html`<p>${cal.lost ? 'Google ended the connection. Connect again to bring your events back.' : "Shows your events and plans tasks around them. Tack only reads your calendar."}</p><p class="acts"><button class="btn" onClick=${async () => { if (!await connectCalendar()) toast("Couldn't reach the server"); }}>Connect Google Calendar</button></p>`}
 
     <h3>Add a device</h3>
-    ${code ? html`<p class="code">${code}</p><p class="hint">Open <b>${location.host}</b> on the other device and type this. It works once, for 10 minutes.</p>` : html`<p class="acts"><button class="btn" onClick=${pair}>Get a code</button></p>`}
+    ${code ? html`<p class="code">${code}</p><p class="hint">Open <b>${new URL(home).host}</b> on the other device and type this. It works once, for 10 minutes.</p>` : html`<p class="acts"><button class="btn" onClick=${pair}>Get a code</button></p>`}
 
     <h3>Add by voice</h3>
     <p>In the Shortcuts app, make a shortcut named "Add task": <b>Dictate Text</b>, then <b>Get Contents of URL</b> with method POST, a JSON field <code>text</code> set to the dictated text, and the header below.</p>
-    <p class="acts"><button class="lnk" onClick=${() => copy(location.origin + '/api/add', 'Address copied')}>Copy address</button><button class="lnk" onClick=${() => copy('Bearer ' + state.key, 'Header copied. Treat it like a password.')}>Copy Authorization header</button></p>
+    <p class="acts"><button class="lnk" onClick=${() => copy(home + '/api/add', 'Address copied')}>Copy address</button><button class="lnk" onClick=${() => copy('Bearer ' + state.key, 'Header copied. Treat it like a password.')}>Copy Authorization header</button></p>
 
     <h3>Your data</h3>
     <p class="acts"><label class="lnk">Import from Google Tasks<input type="file" accept=".json,application/json" hidden onChange=${importFile} /></label><button class="lnk" onClick=${exportFile}>Export a backup</button></p>
@@ -294,16 +326,17 @@ function App() {
   if (ui.list && !lists.some(l => l[0] === ui.list)) ui.list = '';
   const gs = groups(), empty = gs.every(g => !g[1].length), sel = ui.sel && items.get(ui.sel), wait = pending().length;
   const status = tooBig.size ? `${plural(tooBig.size, 'task')} too long to sync` : ai.busy && ai.busy !== 'Connecting' ? ai.busy : state.status === 'offline' ? (dirty.size ? 'Offline, saved here' : 'Offline') : wait && !ai.ready ? `${plural(wait, 'request')} for your Mac` : '';
-  return html`<div class=${`app ${sel || ui.settings ? 'has-pane' : ''}`}>
+  const wide = innerWidth > 900, week = ui.view === 'day' && ui.week && wide;
+  return html`<div class=${`app ${sel || ui.settings ? 'has-pane' : ''} ${week ? 'wide' : ''}`}>
     <main>
-      <header class="top"><nav>${[['now', 'Now'], ['ahead', 'Ahead'], ['waiting', 'Waiting'], ['boards', 'Boards'], ['done', 'Done']].map(([k, l]) => html`<button aria-current=${ui.view === k && !ui.q ? 'page' : null} onClick=${() => go({ view: k, q: '' })}>${l}${n[k] ? html`<i>${n[k]}</i>` : ''}</button>`)}</nav>
+      <header class="top"><nav>${[['now', 'Now'], ['day', 'Day'], ['ahead', 'Ahead'], ['waiting', 'Waiting'], ['boards', 'Boards'], ['done', 'Done']].map(([k, l]) => html`<button aria-current=${ui.view === k && !ui.q ? 'page' : null} onClick=${() => go({ view: k, q: '' })}>${l}${n[k] ? html`<i>${n[k]}</i>` : ''}</button>`)}</nav>
         <button class="ic" aria-label="Settings" onClick=${() => go({ settings: !ui.settings, sel: '' })}><${I} d=${P.gear} /></button></header>
-      <div class="bar"><input type="search" class="search" aria-label="Search" placeholder="Search" value=${ui.q} onInput=${e => go({ q: e.target.value })} onKeyDown=${e => { if (e.key === 'Escape') { go({ q: '' }); e.target.blur(); } }} />
+      ${ui.view === 'day' && !ui.q ? html`<${Calendar} tz=${settings().tz} tasks=${tasks()} eventsOn=${eventsOn} plan=${planFor} day=${ui.day || t} week=${week} wide=${wide} on=${{ day: d => { go({ day: d === today() ? '' : d }); loadCalendar(false, d); }, week: w => { local.set('week', w ? 1 : 0); go({ week: w }); }, open: id => go({ sel: id, settings: false }), toggle, accept: acceptPlan, skip: skipIdea, move: (id, n, s) => { const was = items.get(id).v.slots; setSlot(id, n, { s }); toast(`Moved to ${s}`, () => put(id, { slots: was })); } }} />` : html`<div class="bar"><input type="search" class="search" aria-label="Search" placeholder="Search" value=${ui.q} onInput=${e => go({ q: e.target.value })} onKeyDown=${e => { if (e.key === 'Escape') { go({ q: '' }); e.target.blur(); } }} />
         ${lists.length > 0 && html`<div class="lists">${lists.map(([l, c]) => html`<button aria-pressed=${ui.list === l} onClick=${() => go({ list: ui.list === l ? '' : l })}>#${l} <i>${c}</i></button>`)}</div>`}</div>
       <div class="scroll" id="main">
         ${ui.view === 'boards' && !ui.q ? html`<${Boards} />` : html`${ui.view === 'now' && !ui.q && !ui.list && html`<${Today} />`}${empty ? html`<div class="empty"><p>${ui.q ? 'No matches.' : EMPTY[ui.view][0]}</p><p>${ui.q ? 'Search looks at titles, notes, people and lists.' : EMPTY[ui.view][1]}</p></div>` : gs.map(([name, list, tone, more]) => html`<${Group} key=${name} name=${name} list=${list} tone=${tone} more=${more} />`)}`}
         ${status && html`<p class="status" role="status">${status}</p>`}
-      </div>
+      </div>`}
       ${ui.view !== 'boards' && html`<${QuickAdd} />`}
     </main>
     ${ui.settings ? html`<${Settings} />` : sel && !sel.v.del ? html`<${Detail} key=${ui.sel} it=${sel} />` : ''}
@@ -314,13 +347,24 @@ function App() {
 addEventListener('keydown', e => {
   if (e.metaKey || e.ctrlKey || e.altKey || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
   const ids = [...document.querySelectorAll('.row')].map(r => r.dataset.id), i = ids.indexOf(ui.sel), k = e.key;
-  const act = { n: () => ui.focusAdd?.(), '/': () => document.querySelector('.search')?.focus(), j: () => ids.length && go({ sel: ids[Math.min(i + 1, ids.length - 1)] }), k: () => ids.length && go({ sel: ids[Math.max(i - 1, 0)] }), x: () => ui.sel && toggle(ui.sel), t: () => ui.sel && snooze(ui.sel, 'tomorrow'), p: () => ui.sel && want(ui.sel, 'wPlan'), Escape: () => go({ sel: '', settings: false }), 1: () => go({ view: 'now' }), 2: () => go({ view: 'ahead' }), 3: () => go({ view: 'waiting' }), 4: () => go({ view: 'boards' }), 5: () => go({ view: 'done' }) }[k];
+  const act = { n: () => ui.focusAdd?.(), '/': () => document.querySelector('.search')?.focus(), j: () => ids.length && go({ sel: ids[Math.min(i + 1, ids.length - 1)] }), k: () => ids.length && go({ sel: ids[Math.max(i - 1, 0)] }), x: () => ui.sel && toggle(ui.sel), t: () => ui.sel && snooze(ui.sel, 'tomorrow'), p: () => ui.sel && want(ui.sel, 'wPlan'), Escape: () => go({ sel: '', settings: false }), 1: () => go({ view: 'now' }), 2: () => go({ view: 'day' }), 3: () => go({ view: 'ahead' }), 4: () => go({ view: 'waiting' }), 5: () => go({ view: 'boards' }), 6: () => go({ view: 'done' }) }[k];
   if (act) { e.preventDefault(); act(); }
 });
+
+// ---------- the Mac app ----------
+const mac = globalThis.TACK; let alertT;
+/** Hand macOS the coming reminders, so they arrive even when the app is closed. */
+function alerts() {
+  if (!local.get('notify', 0)) return; const s = settings(), now = Date.now(), out = [], mine = boardTasks();
+  for (const { id, v } of [...tasks(), ...mine.map(i => ({ id: '', v: { ...i.v, who: '' } }))]) for (const at of C.alertTimes(v, s)) if (at > now) { const step = C.nextStep(v), slot = (v.slots || []).find(x => C.epochOf(x.d, x.s, s.tz) === at); out.push({ id, at, title: v.title, body: [slot ? `Planned for now, ${mins(slot.m)}` : v.rem ? `Due ${v.time}` : '', step ? `Start with: ${step}` : ''].filter(Boolean).join('. ') }); }
+  if (s.digest) for (let k = 0; k < 3; k++) { const at = C.epochOf(C.addDays(today(), k), s.digest, s.tz), d = at > now && C.digest(tasks(), s, at); if (d) out.push({ id: '', at, title: d.title, body: d.body }); }
+  mac.send('alerts', out.sort((a, b) => a.at - b.at).slice(0, 60));
+}
 
 const route = () => {
   const h = location.hash; if (h.length < 2) return; history.replaceState(null, '', '/');
   if (h.startsWith('#cal=')) { const m = { ok: 'Google Calendar connected', partial: 'Tack needs both calendar boxes ticked. Try again.', declined: 'Google Calendar was not connected', expired: 'That took too long. Try again.', failed: "Google didn't accept that. Try again." }[h.slice(5)]; if (m) toast(m); go({ settings: h !== '#cal=ok', view: 'now' }); }
+  if (h === '#google') go({ settings: true, sel: '' });
   if (h.startsWith('#t=')) go({ sel: h.slice(3), settings: false }); if (h === '#new') setTimeout(() => ui.focusAdd?.(), 100); return h;
 };
 (async () => {
@@ -334,8 +378,9 @@ const route = () => {
     local.set('tz', tz); if (items.get('settings')?.v.tz !== tz) put('settings', { tz, digest: settings().digest });
   };
   onChange(zone); zone();
-  const badge = () => { const n = tasks().filter(i => ['late', 'today', 'chase'].includes(C.bucket(i.v, today()))).length; n ? navigator.setAppBadge?.(n)?.catch?.(() => {}) : navigator.clearAppBadge?.()?.catch?.(() => {}); };
+  const badge = () => { const n = tasks().filter(i => ['late', 'today', 'chase'].includes(C.bucket(i.v, today()))).length; if (mac) return mac.send('badge', n); n ? navigator.setAppBadge?.(n)?.catch?.(() => {}) : navigator.clearAppBadge?.()?.catch?.(() => {}); };
   onChange(badge); badge(); addEventListener('hashchange', route);
+  if (mac) { mac.allowed = ok => { local.set('notify', ok ? 1 : 0); emit(); alerts(); if (!ok) toast('Allow Tack under System Settings, Notifications'); }; onChange(() => { clearTimeout(alertT); alertT = setTimeout(alerts, 1500); }); setInterval(alerts, 36e5); alerts(); }
   startBoards(); startCalendar(); if (!isMobile) startAi();
-  if ('serviceWorker' in navigator) { navigator.serviceWorker.register('/sw.js'); navigator.serviceWorker.addEventListener('message', e => { if (e.data.url) location.href = e.data.url; else if (e.data.open !== undefined) go({ sel: e.data.open, view: 'now', settings: false }); }); }
+  if ('serviceWorker' in navigator && !mac) { navigator.serviceWorker.register('/sw.js'); navigator.serviceWorker.addEventListener('message', e => { if (e.data.url) location.href = e.data.url; else if (e.data.open !== undefined) go({ sel: e.data.open, view: 'now', settings: false }); }); }
 })();

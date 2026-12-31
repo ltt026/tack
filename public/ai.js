@@ -4,7 +4,7 @@ import { items, put, settings, local, emit, onChange, uid } from './store.js';
 import { parse, steps } from './core.js';
 
 export const BROWSER_MODEL = 'Qwen3.5-2B-q4f16_1-MLC';
-export const ai = { mode: local.get('ai', ''), url: local.get('aiUrl', 'http://localhost:1234'), model: local.get('aiModel', ''), models: [], ready: false, busy: '', note: '', progress: null };
+export const ai = { mode: local.get('ai', ''), url: globalThis.TACK ? '/lm' : local.get('aiUrl', 'http://localhost:1234'), model: local.get('aiModel', ''), models: [], ready: false, busy: '', note: '', progress: null };
 const set = o => { Object.assign(ai, o); emit(); };
 
 const S = (props) => ({ type: 'object', properties: props, required: Object.keys(props), additionalProperties: false });
@@ -74,7 +74,7 @@ export async function connect(mode) {
   set({ note: '', busy: mode ? 'Connecting' : '', ready: false });
   try {
     if (mode === 'lmstudio') {
-      const r = await post('/v1/models', null, 8000), ids = (await r.json()).data.map(m => m.id).filter(x => !/embed/i.test(x));
+      const r = await post('/v1/models', null, 8000), ids = ((await r.json()).data || []).map(m => m.id).filter(x => !/embed/i.test(x));
       if (!ids.length) throw new Error('LM Studio is running but has no models. Download a small one first.');
       set({ models: ids, model: ids.includes(ai.model) ? ai.model : pick(ids) });
     } else if (mode === 'browser') {
@@ -85,7 +85,7 @@ export async function connect(mode) {
     set({ ready: !!mode, busy: '', progress: null }); run();
     return true;
   } catch (e) {
-    set({ busy: '', progress: null, note: e.name === 'TypeError' || e.name === 'TimeoutError' ? "Couldn't reach LM Studio. Start its server with CORS on, and allow local network access if the browser asks." : e.message });
+    set({ busy: '', progress: null, note: e.name === 'TypeError' || e.name === 'TimeoutError' ? "Couldn't reach LM Studio. " + (globalThis.TACK ? 'Start its server and try again.' : 'Start its server with CORS on, and allow local network access if the browser asks.') : e.message });
     return false;
   }
 }

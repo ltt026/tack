@@ -4,3 +4,4 @@ node_modules
 .dev.vars
 public/vendor/web-llm.js
 .tack-url
+mac/build

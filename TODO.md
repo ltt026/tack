@@ -38,9 +38,28 @@ None known right now.
 - [ ] "Nudged, ask again in 3 days" button on tasks you're waiting on (S)
 - [ ] More quick-add dates, like `3/15` and `end of month` (S)
 - [ ] Reorder tasks and steps by dragging (M)
-- [ ] Show calendar events for the coming days in Ahead (M)
-- [ ] Choose when the day ends for the free-time estimate. It is fixed at 22:00 (S)
+- [ ] Learn how long tasks really take, and use that instead of 30 minutes when there's no estimate (M)
+- [ ] Preferred hours, such as deep work in the morning and errands after lunch (M)
+- [ ] Copy planned times into Google Calendar. Needs permission to write events (M)
 - [ ] Choose the repeat day for monthly tasks, such as "last Friday" (M)
+
+## Mac app
+
+- [ ] **Build it and run it on a real Mac.** It was written without a Mac to compile on, so expect small fixes. (S)
+- [ ] Build and test it on GitHub for every change, and publish the download (M)
+- [ ] Sign and notarize it, so it opens without a warning on other people's Macs. Needs a paid Apple developer account (S)
+- [ ] Update itself (M)
+
+## For many users
+
+Today everyone runs their own copy. One service that anyone can join needs these, roughly in order.
+
+- [ ] Accounts: sign in with Google or Apple, with one separate store per person. Boards already work this way (L)
+- [ ] Delete my account and data, a privacy policy and terms (M)
+- [ ] A device key per device, and limits on requests per account (M)
+- [ ] A domain and home page, then Google's review for calendar access. Without it, only 100 people can connect a calendar (M)
+- [ ] Payments, if hosting costs should be covered (M)
+- [ ] An iPhone app for the App Store, with real push and a widget (L)
 
 ## Checks
 
@@ -69,3 +88,5 @@ Nothing yet.
 - [x] Shared boards
 - [x] Google sign-in for boards, with a way to remove one person
 - [x] Google Calendar events for today, free time left, and events in the morning summary
+- [x] Day and week calendar that suggests times for tasks
+- [x] Mac app, first version

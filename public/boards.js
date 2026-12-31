@@ -1,6 +1,6 @@
 // Boards inside the private app: keeps one small store per board, so tasks you took show up in Now.
 import { items, put, settings, api, emit, onChange, uid, local } from './store.js';
-import { createStore } from './sync.js';
+import { createStore, home } from './sync.js';
 import { steps, wall } from './core.js';
 
 const open = new Map(); // board id -> its store
@@ -10,7 +10,7 @@ const tasksOf = s => [...s.items.values()].filter(i => i.id !== 'board' && i.v.t
 const nameOf = r => open.get(r.v.board)?.items.get('board')?.v.name || r.v.bname;
 
 export const boards = () => records().map(r => { const s = open.get(r.v.board), l = s ? tasksOf(s).filter(i => !i.v.done) : []; return { id: r.v.board, name: nameOf(r), signin: !!s?.items.get('board')?.v.signin, off: s?.state.pendingAuth, open: l.length, mine: l.filter(i => isMine(i.v)).length }; }).sort((a, b) => a.name.localeCompare(b.name));
-export const boardLink = id => `${location.origin}/board#${(items.get('board:' + id)?.v.token || '').split('.').slice(0, 3).join('.')}`; // never the owner's part
+export const boardLink = id => `${home}/board#${(items.get('board:' + id)?.v.token || '').split('.').slice(0, 3).join('.')}`; // never the owner's part
 /** Unfinished tasks on any board with your name on them. */
 export const boardTasks = () => records().flatMap(r => { const s = open.get(r.v.board); return s ? tasksOf(s).filter(i => !i.v.done && isMine(i.v)).map(i => ({ id: r.v.board + '/' + i.id, key: i.id, v: i.v, b: { id: r.v.board, name: nameOf(r) } })) : []; });
 

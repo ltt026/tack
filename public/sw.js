@@ -1,4 +1,4 @@
-const V = 'tack-3', SHELL = ['/', '/style.css', '/app.js', '/core.js', '/store.js', '/sync.js', '/parts.js', '/boards.js', '/calendar.js', '/ai.js', '/board', '/board.js', '/vendor/ui.js', '/manifest.webmanifest', '/icons/180.png'];
+const V = 'tack-4', SHELL = ['/', '/style.css', '/app.js', '/core.js', '/store.js', '/sync.js', '/parts.js', '/boards.js', '/calendar.js', '/plan.js', '/day.js', '/ai.js', '/board', '/board.js', '/vendor/ui.js', '/manifest.webmanifest', '/icons/180.png'];
 addEventListener('install', e => e.waitUntil(caches.open(V).then(c => c.addAll(SHELL)).then(() => skipWaiting())));
 addEventListener('activate', e => e.waitUntil(caches.keys().then(k => Promise.all(k.filter(x => x.startsWith('tack-') && x !== V).map(x => caches.delete(x)))).then(() => clients.claim())));
 addEventListener('fetch', e => { // instant from cache, refreshed in the background

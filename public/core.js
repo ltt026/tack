@@ -164,7 +164,7 @@ export function stampSteps(old = [], list, now) {
 }
 
 // ---------- reminders ----------
-export const DEFAULTS = { tz: 'UTC', digest: '08:00', autoPlan: 1, autoNext: 1 };
+export const DEFAULTS = { tz: 'UTC', digest: '08:00', autoPlan: 1, autoNext: 1, dayFrom: '09:00', dayTo: '22:00' };
 /** Every moment this task should alert, oldest first. */
 export function alertTimes(v, s) {
   if (v.del || v.done || !v.title) return [];
@@ -173,6 +173,7 @@ export function alertTimes(v, s) {
     const t = epochOf(v.due, v.time, s.tz) - (v.rem || 0) * 6e4;
     o.push(t); if (v.nag) for (const m of [15, 30, 60, 120]) o.push(t + m * 6e4);
   }
+  for (const x of v.slots || []) o.push(epochOf(x.d, x.s, s.tz)); // times you planned to work on it
   if (v.who && v.chase && !s.digest) o.push(epochOf(v.chase, '09:00', s.tz));
   return o.filter(Number.isFinite).sort((a, b) => a - b);
 }
@@ -187,7 +188,9 @@ export function nextAlert(v, s, fired, now) {
 export function bucket(v, today) {
   if (v.del || v.done) return null;
   if (v.who && v.chase) { if (v.chase <= today) return 'chase'; if (!v.due || v.due > today) return null; }
-  if (v.due) return v.due < today ? 'late' : v.due === today ? 'today' : null;
+  if (v.due && v.due <= today) return v.due < today ? 'late' : 'today';
+  if ((v.slots || []).some(x => x.d === today)) return 'today';
+  if (v.due || (v.slots || []).some(x => x.d > today)) return null;
   return 'any';
 }
 export const nextStep = v => steps(v).find(s => !s.d)?.t;

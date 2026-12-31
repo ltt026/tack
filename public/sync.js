@@ -4,6 +4,8 @@ import { merge, stampSteps } from './core.js';
 const wait = r => new Promise((ok, no) => { r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
 const size = new TextEncoder(), MAX_ITEM = 2e5, MAX_BATCH = 1.5e6;
 
+export const home = globalThis.TACK?.server || location.origin; // the Mac app keeps its own files and talks to your server
+
 export function createStore(name, base) {
   const items = new Map(), dirty = new Set(), tooBig = new Map(), state = { key: '', status: 'offline', pendingAuth: false, why: '', me: '', people: [], hello: null };
   const subs = new Set(); let queued = false, db, cursor = 0, epoch = '', skew = 0, ws, busy = false, again = false, timer, backoff = 1000, closed = false;
@@ -77,7 +79,7 @@ export function createStore(name, base) {
   }
   function listen() {
     if (closed || (ws && ws.readyState < 2)) return;
-    const me = ws = new WebSocket(location.origin.replace(/^http/, 'ws') + base + 'ws', ['tack', state.key]); let beat, alive = true;
+    const me = ws = new WebSocket(home.replace(/^http/, 'ws') + base + 'ws', ['tack', state.key]); let beat, alive = true;
     me.onopen = () => { backoff = 1000; beat = setInterval(() => { if (!alive) return me.close(); alive = false; try { me.send('ping'); } catch {} }, 30000); };
     me.onmessage = e => { alive = true; if (+e.data > cursor) soon(30); };
     me.onclose = () => { clearInterval(beat); if (!closed && document.visibilityState === 'visible') setTimeout(sync, backoff); backoff = Math.min(backoff * 2, 60000); };

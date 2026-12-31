@@ -1,5 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
-import { merge, nextAlert, alertTimes, digest, wall, epochOf, addDays, parse, nextStep, DEFAULTS } from '../public/core.js';
+import { isDate, merge, nextAlert, alertTimes, digest, wall, epochOf, addDays, parse, nextStep, DEFAULTS } from '../public/core.js';
 import { newVapid, send } from './push.js';
 import { cleanItem, boardDigests } from './board.js';
 import { hex, same, mac, ready, whoIs, signOut, begin, finish, revoke, access, events } from './google.js';
@@ -109,17 +109,17 @@ export class Store extends DurableObject {
   }
 
   // ---- the owner's Google Calendar ----
-  saveCalendar(g) { this.meta('gcal', g); this.gkey = this.gday = null; }
-  /** Today's events in the saved time zone. Never throws: says what's wrong instead. */
-  async today(fresh) {
+  saveCalendar(g) { this.meta('gcal', g); this.gkey = null; this.gday = {}; }
+  /** Events for some days in the saved time zone. Never throws: says what's wrong instead. */
+  async calendar({ from, days = 7, fresh } = {}) {
     const g = this.meta('gcal'), base = { ready: ready(this.env), connected: !!g && !g.lost, lost: !!g?.lost, email: g?.email || '' }; if (!base.ready || !base.connected) return { ...base, events: [] };
-    const { tz } = this.settings(), date = wall(Date.now(), tz).date, id = date + tz; if (!fresh && this.gday?.id === id && Date.now() - this.gday.at < 3e5) return { ...base, date, events: this.gday.list };
+    const { tz } = this.settings(), id = `${from}/${days}/${tz}`, had = (this.gday ||= {})[id]; if (!fresh && had && Date.now() - had.at < 3e5) return { ...base, events: had.list };
     try {
       if (!(this.gkey?.exp > Date.now())) this.gkey = await access(this.env, g.refresh);
-      const list = await events(this.env, this.gkey.key, epochOf(date, '00:00', tz), epochOf(addDays(date, 1), '00:00', tz)); this.gday = { id, at: Date.now(), list }; return { ...base, date, events: list };
+      const list = await events(this.env, this.gkey.key, epochOf(from, '00:00', tz), epochOf(addDays(from, days), '00:00', tz)); if (Object.keys(this.gday).length > 12) this.gday = {}; this.gday[id] = { at: Date.now(), list }; return { ...base, events: list };
     } catch (e) {
       console.error('calendar', e.message); this.gkey = null; if (e.lost) { this.meta('gcal', { ...g, lost: 1 }); return { ...base, connected: false, lost: true, events: [] }; }
-      return { ...base, date, events: this.gday?.id === id ? this.gday.list : [], stale: true };
+      return { ...base, events: had?.list || [], stale: true };
     }
   }
 
@@ -167,15 +167,15 @@ export class Store extends DurableObject {
     const now = Date.now(), s = this.settings(), out = [];
     if (this.board && !this.meta('gen')) return;
     for (const r of this.sql.exec('SELECT * FROM items WHERE next<=? ORDER BY next', now + 500).toArray()) {
-      const { v } = JSON.parse(r.data), step = nextStep(v), chase = v.who && v.chase && !(v.due && v.time);
+      const { v } = JSON.parse(r.data), step = nextStep(v), planned = (v.slots || []).find(x => Math.abs(epochOf(x.d, x.s, s.tz) - now) < 9e4), chase = v.who && v.chase && !(v.due && v.time);
       this.sql.exec('UPDATE items SET fired=?, next=? WHERE id=?', now + 500, alertTimes(v, s).find(t => t > now + 500) ?? null, r.id);
       if (this.board) { if (v.to) out.push({ to: v.to, id: r.id, url: '/board?b=' + this.board, title: v.title, body: `${v.rem ? `Due ${v.time}. ` : ''}From ${this.get('board')?.item.v.name}` }); continue; }
-      out.push({ id: r.id, title: chase ? `Nudge ${v.who}` : v.title, body: chase ? v.title : [v.rem ? `Due ${v.time}` : '', step ? `Start with: ${step}` : v.notes?.slice(0, 120)].filter(Boolean).join('. ') });
+      out.push({ id: r.id, title: chase && !planned ? `Nudge ${v.who}` : v.title, body: planned ? `Planned for now, ${planned.m} min${step ? `. Start with: ${step}` : ''}` : chase ? v.title : [v.rem ? `Due ${v.time}` : '', step ? `Start with: ${step}` : v.notes?.slice(0, 120)].filter(Boolean).join('. ') });
     }
     const at = this.meta('digestAt');
     if (this.board && at && at <= now + 500) { for (const d of boardDigests(this.live(), s.tz, now)) out.push({ ...d, id: 'digest-' + this.board, url: '/board?b=' + this.board, title: `${this.get('board')?.item.v.name}: ${d.title}` }); this.planDigest(now + 1000); }
     else if (at && at <= now + 500) {
-      const d = digest(this.live(), s, now), ev = (await this.today(true)).events.filter(e => !e.day && e.end > now);
+      const d = digest(this.live(), s, now), ev = (await this.calendar({ from: wall(now, s.tz).date, days: 1, fresh: true })).events.filter(e => !e.day && e.end > now);
       if (d || ev.length) out.push({ id: '', title: [d?.title, ev.length && `${ev.length} event${ev.length > 1 ? 's' : ''}`].filter(Boolean).join(', '), body: [d?.body, ev.length && `First up: ${wall(ev[0].start, s.tz).time} ${ev[0].title}`].filter(Boolean).join('\n') });
       this.planDigest(now + 1000); }
     const n = this.board ? undefined : (digest(this.live(), s, now)?.n) || 0;
@@ -222,8 +222,8 @@ export class Store extends DurableObject {
     }
     if (this.meta('origin') !== origin) this.meta('origin', origin);
 
-    if (p === '/api/calendar') return json(await this.today(!!b.fresh));
-    if (p === '/api/google/disconnect') { const g = this.meta('gcal'); if (g) { await revoke(this.env, g.refresh); this.meta('gcal', null); this.gkey = this.gday = null; } return json({ ok: true }); }
+    if (p === '/api/calendar') return isDate(b.from) ? json(await this.calendar({ from: b.from, fresh: !!b.fresh })) : json({ error: 'Bad date' }, 400);
+    if (p === '/api/google/disconnect') { const g = this.meta('gcal'); if (g) { await revoke(this.env, g.refresh); this.meta('gcal', null); this.gkey = null; this.gday = {}; } return json({ ok: true }); }
     if (p === '/api/pair') {
       const abc = 'ABCDEFGHJKMNPQRSTVWXYZ23456789', code = [...crypto.getRandomValues(new Uint8Array(8))].map(x => abc[x % abc.length]).join('');
       this.meta('pair', { code, exp: Date.now() + 6e5, tries: 0 }); return json({ code });

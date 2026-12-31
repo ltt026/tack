@@ -1,23 +1,30 @@
-// Today's Google Calendar events, kept on the device so they show offline too.
+// Google Calendar events by week, kept on the device so they show offline too.
 import { api, emit, local, settings, state } from './store.js';
-import { wall, epochOf } from './core.js';
-export const cal = { ready: false, connected: false, events: [], ...local.get('cal', {}) };
-let at = 0;
-export async function loadCalendar(fresh) {
-  if (!state.key || (!fresh && Date.now() - at < 3e5)) return; at = Date.now();
-  const r = await api('calendar', { fresh }).catch(() => null); if (!r?.ok) { at = 0; return; }
-  Object.assign(cal, await r.json()); local.set('cal', cal); emit();
+import { wall, epochOf, addDays } from './core.js';
+import { monday, onDay, gaps, toMin } from './plan.js';
+export const cal = { ready: false, connected: false, email: '', weeks: {}, ...local.get('cal2', {}) };
+const at = {};
+export async function loadCalendar(fresh, day = today()) {
+  const from = monday(day); if (!state.key || (!fresh && Date.now() - (at[from] || 0) < 3e5)) return; at[from] = Date.now();
+  const r = await api('calendar', { from, fresh }).catch(() => null); if (!r?.ok) { at[from] = 0; return; }
+  const { events, stale, ...rest } = await r.json(); Object.assign(cal, rest);
+  if (!cal.connected) cal.weeks = {}; else if (!stale || !cal.weeks[from]) cal.weeks[from] = events;
+  const keep = monday(today()); local.set('cal2', { ...cal, weeks: Object.fromEntries(Object.entries(cal.weeks).filter(([k]) => k === keep || k === addDays(keep, 7))) }); emit();
 }
-export async function connectCalendar() { const r = await api('google/start').catch(() => null); if (!r?.ok) return false; location.href = (await r.json()).url; return true; }
+const home = () => globalThis.TACK?.server || '';
+export async function connectCalendar() {
+  if (home()) { window.open(home() + '/#google'); return true; } // Google refuses sign-in inside an app window
+  const r = await api('google/start').catch(() => null); if (!r?.ok) return false; location.href = (await r.json()).url; return true;
+}
 export async function disconnectCalendar() { const r = await api('google/disconnect').catch(() => null); if (!r?.ok) return false; await loadCalendar(true); return true; }
-export function startCalendar() { loadCalendar(); const go = () => { if (document.visibilityState === 'visible') loadCalendar(); }; document.addEventListener('visibilitychange', go); addEventListener('focus', go); setInterval(go, 6e4); }
+export function startCalendar() { const go = () => { if (document.visibilityState === 'visible') { loadCalendar(); loadCalendar(false, addDays(today(), 7)); } }; go(); document.addEventListener('visibilitychange', go); addEventListener('focus', go); setInterval(go, 6e4); }
 
-const today = () => wall(Date.now(), settings().tz).date;
+export const today = () => wall(Date.now(), settings().tz).date;
+export const eventsOn = d => !cal.connected ? [] : (cal.weeks[monday(d)] || []).filter(e => e.day ? e.from <= d && d < e.to : onDay(e, d, settings().tz));
 /** What's left of today. */
-export const left = () => !cal.connected || cal.date !== today() ? [] : cal.events.filter(e => e.day || e.end > Date.now());
-/** Free minutes from now until 10 pm, or null when it's too late to matter. */
-export function freeMinutes(list = left(), now = Date.now(), tz = settings().tz) {
-  const end = epochOf(wall(now, tz).date, '22:00', tz); if (end - now < 18e5) return null; let free = 0, t = now;
-  for (const e of list.filter(e => !e.day && !e.free).sort((a, b) => a.start - b.start)) { if (e.start > t) free += Math.min(e.start, end) - t; t = Math.max(t, e.end); if (t >= end) break; }
-  return Math.round((free + Math.max(0, end - t)) / 6e4);
+export const left = () => eventsOn(today()).filter(e => e.day || e.end > Date.now());
+/** Free minutes from now until your day ends, or null when it's too late to matter. */
+export function freeMinutes() {
+  const s = settings(), w = wall(Date.now(), s.tz), now = toMin(w.time), end = toMin(s.dayTo); if (end - now < 30) return null;
+  return gaps(left().filter(e => !e.free).map(e => onDay(e, w.date, s.tz)).filter(Boolean), Math.max(now, toMin(s.dayFrom)), end).reduce((n, g) => n + g.e - g.s, 0);
 }

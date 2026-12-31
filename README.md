@@ -29,7 +29,8 @@ You host it yourself for free, and the language model is a small one running on 
 | **People to chase** | Track who you're waiting on, when to nudge them, and draft the message |
 | **Research leads** | Suggested searches rather than links, because small models invent links |
 | **Shared boards** | Send a link, and your group can take, add and finish tasks with no account |
-| **Google Calendar** | Today's events above your tasks, and how much free time is left |
+| **Your day** | A calendar view that finds time for your tasks around your events |
+| **Google Calendar** | Your events, read-only, and how much free time is left |
 | **Import** | Brings in Google Tasks, and exports a backup of everything |
 
 ## Typing tasks
@@ -47,6 +48,21 @@ You host it yourself for free, and the language model is a small one running on 
 Paste several lines to add several tasks. Click a chip above the box to undo what Tack understood.
 
 <div align="center"><img src="docs/iphone.png" alt="Tack on an iPhone in dark mode, showing what it understood while a task is being typed" width="300"></div>
+
+## Your day
+
+**Day** shows your events and tasks on one timeline, with suggested times in dashed boxes. Click one to plan it, or choose **Use this plan** to take them all. Drag a planned task to move it. You get a reminder when it's time to start.
+
+<div align="center"><img src="docs/day.png" alt="A day with events, and four tasks suggested in the free time between them" width="560"></div>
+
+How it chooses:
+
+- late and due tasks go first and early, then by deadline and priority
+- short tasks fill small gaps, and long ones can split into up to three parts
+- a task with a time estimate and a due time is placed before that time
+- at most three tasks that aren't due are suggested, so the day never fills up
+
+It uses plain rules, not AI, so it works offline and on every device. Set the hours it can use in Settings. It works without Google Calendar too, but then it can't see your events.
 
 ## Shared boards
 
@@ -88,6 +104,20 @@ In Tack's Settings choose **Connect LM Studio** and allow local network access w
 **Google Tasks.** Export only Tasks at [takeout.google.com](https://takeout.google.com), then use **Import from Google Tasks** in Settings. Check clock times afterwards, since the export may leave them out. Repeats are not imported.
 
 **Siri.** Settings, **Add by voice** has the steps for a Shortcut.
+
+## Mac app
+
+A small native window around the same app. Compared with Chrome, it reaches LM Studio without `--cors`, has a menu bar count, and adds a task from anywhere with Control Option T.
+
+```sh
+xcode-select --install   # once, for Apple's build tools
+mac/build.sh
+open mac/build           # drag Tack to Applications
+```
+
+The first launch asks for your Tack address, then a code from a device that's already linked. To sign in to Google, it opens Tack in your browser.
+
+Building it yourself avoids Apple's warning about apps from unknown developers. To give the download to other people, sign and notarize it with a paid Apple developer account: set `SIGN_ID` and `NOTARY_PROFILE` before running `mac/build.sh`.
 
 ## Google setup
 
@@ -135,6 +165,8 @@ flowchart LR
 | `public/boards.js` | Boards inside your own app |
 | `public/ai.js` | Prompts, model connection and request queue |
 | `public/core.js` | Dates, quick-add parsing, merging, reminder times |
+| `public/plan.js`, `day.js` | Finding time for tasks, and the calendar view |
+| `mac/` | The Mac app |
 | `src/worker.js` | Server: sync, pairing, reminders |
 | `src/google.js` | Google sign-in and calendar reading |
 | `src/board.js` | Rules for what a board accepts |
@@ -144,13 +176,13 @@ flowchart LR
 
 Tasks are stored in your Cloudflare account and on your linked devices. They are not end-to-end encrypted, so Cloudflare could technically read them. Task text sent to the model stays on your computer.
 
-If you connect Google Calendar, the permission is kept on your server and never sent to a browser. **Disconnect** in Settings cancels it with Google. Today's events are also kept on each device so they show offline.
+If you connect Google Calendar, the permission is kept on your server and never sent to a browser. **Disconnect** in Settings cancels it with Google. This week's and next week's events are also kept on each device so they show offline.
 
 `setup.sh` creates `.sync-key`, which unlocks your tasks. Git ignores it. Keep a copy, and don't share it.
 
 ## Shortcuts
 
-`n` new, `/` search, `j` `k` move, `x` complete, `t` tomorrow, `p` plan, `1` to `5` views, `Esc` close
+`n` new, `/` search, `j` `k` move, `x` complete, `t` tomorrow, `p` plan, `1` to `6` views, `Esc` close
 
 ## Development
 
@@ -162,7 +194,7 @@ npm test      # about 5 minutes, because it waits for real reminders
 
 Run `./setup.sh` again to publish changes.
 
-**Status:** new. Screenshots show sample tasks and sample AI text. The tests cover sync, pairing, reminders, boards and parsing against a local server, and Google against a stand-in. It hasn't had much use on real devices yet.
+**Status:** new. Screenshots show sample tasks and sample AI text. The tests cover sync, pairing, reminders, boards and parsing against a local server, and Google against a stand-in. It hasn't had much use on real devices yet, and the Mac app hasn't been built or run yet.
 
 Known bugs and plans are in [TODO.md](TODO.md).
 

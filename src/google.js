@@ -63,13 +63,13 @@ export async function access(env, refresh) {
 export async function events(env, key, from, to) {
   const get = async (path, q) => { const r = await fetch(`${at(env, 'https://www.googleapis.com/calendar/v3/' + path)}?${new URLSearchParams(q)}`, { headers: { Authorization: 'Bearer ' + key }, signal: AbortSignal.timeout(10000) }); if (!r.ok) throw new Error('calendar ' + r.status); return r.json(); };
   const cals = ((await get('users/me/calendarList', { fields: 'items(id,selected,primary)', maxResults: 100 })).items || []).filter(c => c.selected || c.primary).slice(0, 12);
-  const lists = await Promise.allSettled(cals.map(c => get(`calendars/${encodeURIComponent(c.id)}/events`, { singleEvents: 'true', orderBy: 'startTime', maxResults: 50, timeMin: new Date(from).toISOString(), timeMax: new Date(to).toISOString(), fields: 'items(id,iCalUID,status,summary,start,end,location,htmlLink,transparency,attendees(self,responseStatus))' })));
+  const lists = await Promise.allSettled(cals.map(c => get(`calendars/${encodeURIComponent(c.id)}/events`, { singleEvents: 'true', orderBy: 'startTime', maxResults: 250, timeMin: new Date(from).toISOString(), timeMax: new Date(to).toISOString(), fields: 'items(id,iCalUID,status,summary,start,end,location,htmlLink,transparency,attendees(self,responseStatus))' })));
   if (lists.length && lists.every(l => l.status === 'rejected')) throw lists[0].reason;
   const out = new Map();
   for (const l of lists) for (const e of l.value?.items || []) {
     if (e.status === 'cancelled' || e.attendees?.some(a => a.self && a.responseStatus === 'declined')) continue;
-    const day = !!e.start?.date, o = { title: (e.summary || 'Busy').slice(0, 200), day: day ? 1 : 0, start: day ? 0 : Date.parse(e.start.dateTime), end: day ? 0 : Date.parse(e.end.dateTime), free: e.transparency === 'transparent' ? 1 : 0, where: (e.location || '').slice(0, 120), url: /^https:\/\//.test(e.htmlLink || '') ? e.htmlLink : '' };
-    out.set((e.iCalUID || e.id) + o.start, o); // the same meeting can sit on two calendars
+    const day = !!e.start?.date, o = { title: (e.summary || 'Busy').slice(0, 200), day: day ? 1 : 0, ...(day ? { from: e.start.date, to: e.end?.date || e.start.date } : {}), start: day ? 0 : Date.parse(e.start.dateTime), end: day ? 0 : Date.parse(e.end.dateTime), free: e.transparency === 'transparent' ? 1 : 0, where: (e.location || '').slice(0, 120), url: /^https:\/\//.test(e.htmlLink || '') ? e.htmlLink : '' };
+    out.set((e.iCalUID || e.id) + (o.from || o.start), o); // the same meeting can sit on two calendars
   }
   return [...out.values()].sort((a, b) => a.start - b.start);
 }

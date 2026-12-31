@@ -134,7 +134,7 @@ test('sign-in: forged, replayed and borrowed replies are refused', async () => {
   assert.equal((await boardApi(b.id, b.link + '.' + '0'.repeat(40))('sync')).status, 401); // made-up owner part
 });
 test('calendar: connect, read, survive a lost permission, disconnect', async () => {
-  const start = h => fetch(U + '/api/google/start', { method: 'POST', headers: { ...h, Authorization: 'Bearer k' } }), day = async f => (await api('calendar', { fresh: f })).json();
+  const start = h => fetch(U + '/api/google/start', { method: 'POST', headers: { ...h, Authorization: 'Bearer k' } }), day = async f => (await api('calendar', { from: new Date().toISOString().slice(0, 10), fresh: f })).json();
   assert.equal((await api('google/start', {}, 'nope')).status, 401); assert.deepEqual((await day()).connected, false);
   google.user = 'maya'; google.partial = true; assert.equal((await browse(start)).to, '/#cal=partial'); google.partial = false; assert.equal((await browse(start)).to, '/#cal=ok');
   await api('sync', { changes: [item('settings', { tz: 'UTC' })] }); const d = await day(true); assert.equal(d.email, 'maya@example.com');

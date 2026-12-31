@@ -17,7 +17,7 @@ export function fakeGoogle(port) {
       if (u.pathname === '/revoke') { g.revoked++; return send({}); }
       if (q.headers.authorization !== 'Bearer acc') return send({}, 401);
       if (u.pathname.endsWith('/calendarList')) return send({ items: [{ id: 'me@x', primary: true, selected: true }, { id: 'class#1', selected: true }, { id: 'hidden' }] });
-      if (u.pathname.includes('me%40x')) return send({ items: [{ iCalUID: '1', summary: 'Team sync', start: { dateTime: soon(30) }, end: { dateTime: soon(60) }, location: 'Room 4', htmlLink: 'https://calendar.google.com/x' }, { iCalUID: '2', summary: 'Said no', start: { dateTime: soon(40) }, end: { dateTime: soon(50) }, attendees: [{ self: true, responseStatus: 'declined' }] }, { iCalUID: '3', summary: 'Moving day', start: { date: '2027-01-01' }, end: { date: '2027-01-02' } }] });
+      if (u.pathname.includes('me%40x')) return send({ items: [{ iCalUID: '1', summary: 'Team sync', start: { dateTime: soon(30) }, end: { dateTime: soon(60) }, location: 'Room 4', htmlLink: 'https://calendar.google.com/x' }, { iCalUID: '2', summary: 'Said no', start: { dateTime: soon(40) }, end: { dateTime: soon(50) }, attendees: [{ self: true, responseStatus: 'declined' }] }, { iCalUID: '3', summary: 'Moving day', start: { date: new Date(Date.now() - 864e5).toISOString().slice(0, 10) }, end: { date: new Date(Date.now() + 2 * 864e5).toISOString().slice(0, 10) } }] });
       if (u.pathname.includes('class%231')) return send({ items: [{ iCalUID: '1', summary: 'Team sync', start: { dateTime: soon(30) }, end: { dateTime: soon(60) } }, { iCalUID: '4', summary: 'Study group', start: { dateTime: soon(-20) }, end: { dateTime: soon(20) } }] });
       send({}, 404);
     });

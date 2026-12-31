@@ -1,0 +1,20 @@
+import test from 'node:test'; import assert from 'node:assert/strict'; import { suggest, findTime, gaps, lanes, onDay } from '../public/plan.js'; import { nextAlert, bucket } from '../public/core.js';
+const tz = 'UTC', now = Date.parse('2027-01-11T09:07Z'), d = '2027-01-11', T = (id, v) => ({ id, v: { title: id, created: now, ...v } }), ev = (a, b, o) => ({ start: Date.parse(`${d}T${a}Z`), end: Date.parse(`${d}T${b}Z`), day: 0, ...o });
+test('urgent first, around events, with breathing room', () => { const r = go([T('later', { due: '2027-01-14' }), T('essay', { due: d, est: 60 }), T('late', { due: '2027-01-09' })], [ev('10:00', '11:00')]); assert.deepEqual(at(r), ['late 09:15 30', 'essay 11:05 60', 'later 12:50 30']); assert.equal(r.slots[0].why, 'overdue'); });
+test('finishes before the time it is due, or says there is no room', () => { const t = [T('a', { due: d, time: '11:00', est: 60 })]; assert.deepEqual(at(go(t, [ev('09:00', '09:30')])), ['a 09:35 60']); assert.deepEqual(go(t, [ev('09:00', '10:30')]).left, ['a']); });
+const go = (t, e = [], o = {}) => suggest(t, e, { d, now, tz, ...o }), at = r => r.slots.map(s => `${s.id} ${s.s} ${s.m}`);
+test('nothing overlaps an event, a planned time, or another suggestion', () => {
+  const tasks = Array.from({ length: 9 }, (_, k) => T('t' + k, { due: d, est: 20 + k * 15 })).concat(T('set', { due: d, time: '15:00', est: 45 }), T('mine', { slots: [{ d, s: '13:00', m: 60 }] })), e = [ev('10:00', '10:50'), ev('12:10', '12:40'), ev('16:00', '18:00')], r = go(tasks, e);
+  const m = t => +t.slice(0, 2) * 60 + +t.slice(3), b = [...r.slots.map(s => [m(s.s), m(s.s) + s.m]), [600, 650], [730, 760], [960, 1080], [780, 840]].sort((x, y) => x[0] - y[0]);
+  for (let k = 1; k < b.length; k++) assert.ok(b[k][0] >= b[k - 1][1], `${b[k - 1]} / ${b[k]}`); assert.ok(b[0][0] >= 555 && b.at(-1)[1] <= 1320); assert.ok(!r.slots.some(s => s.id === 'mine'));
+});
+test('splits a long task, or says it does not fit', () => {
+  const e = [ev('10:00', '11:00'), ev('12:00', '21:00')], r = go([T('big', { due: d, est: 120 })], e); assert.equal(r.slots.length, 3); assert.equal(r.slots.reduce((n, s) => n + s.m, 0), 120); assert.equal(r.slots[0].of, 3);
+  const none = go([T('big', { due: d, est: 240 }), T('tiny', { due: d, est: 15 })], e); assert.deepEqual(none.left, ['big']); assert.equal(none.slots.length, 1);
+});
+test('leaves room: at most three optional tasks, none for waiting ones', () => { const r = go(Array.from({ length: 10 }, (_, k) => T('o' + k)).concat(T('w', { who: 'Al', chase: '2027-01-20' }))); assert.equal(r.slots.length, 3); assert.ok(!r.slots.some(s => s.id === 'w')); });
+test('past days, late evenings and skipped tasks give nothing', () => { assert.equal(go([T('a', { due: d })], [], { d: '2027-01-10' }).slots.length, 0); assert.equal(go([T('a', { due: d })], [], { now: Date.parse(d + 'T21:50Z') }).slots.length, 0); assert.equal(go([T('a', { due: d })], [], { skip: ['a'] }).slots.length, 0); });
+test('a missed plan is suggested again', () => assert.equal(go([T('a', { due: d, slots: [{ d, s: '08:00', m: 30 }] })]).slots.length, 1));
+test('one task: finds the first day with room', () => { const i = T('a', { est: 60 }); assert.deepEqual(findTime(i, [i], x => x === d ? [ev('09:00', '22:00')] : [], { now, tz }), [{ d: '2027-01-12', s: '09:00', m: 60 }]); });
+test('events across midnight, gaps and lanes', () => { assert.deepEqual(onDay({ start: Date.parse('2027-01-10T23:00Z'), end: Date.parse('2027-01-11T01:30Z') }, d, tz), { s: 0, e: 90 }); assert.deepEqual(gaps([{ s: 60, e: 120 }, { s: 90, e: 100 }], 0, 200), [{ s: 0, e: 60 }, { s: 120, e: 200 }]); assert.deepEqual(lanes([{ s: 0, e: 60 }, { s: 30, e: 90 }, { s: 100, e: 110 }]).map(b => [b.lane, b.lanes]), [[0, 2], [1, 2], [0, 1]]); });
+test('planned times remind, and show in Now', () => { const v = { title: 'a', slots: [{ d, s: '14:00', m: 30 }] }; assert.equal(nextAlert(v, { tz, digest: '' }, 0, now), Date.parse(d + 'T14:00Z')); assert.equal(bucket(v, d), 'today'); assert.equal(bucket(v, '2027-01-10'), null); });
