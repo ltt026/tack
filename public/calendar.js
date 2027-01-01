@@ -1,6 +1,6 @@
 // Google Calendar events by week, kept on the device so they show offline too.
 import { api, emit, local, settings, state } from './store.js';
-import { wall, epochOf, addDays } from './core.js';
+import { wall, addDays } from './core.js';
 import { monday, onDay, gaps, toMin } from './plan.js';
 export const cal = { ready: false, connected: false, email: '', weeks: {}, ...local.get('cal2', {}) };
 const at = {};

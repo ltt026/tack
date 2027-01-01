@@ -2,7 +2,7 @@
 import test, { before, after } from 'node:test'; import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process'; import http from 'node:http'; import crypto from 'node:crypto'; import { mkdtempSync } from 'node:fs'; import { tmpdir } from 'node:os';
 import { fakeGoogle } from './fake-google.mjs';
-let google; const PORT = 8911, U = `http://127.0.0.1:${PORT}`, got = []; let proc, svc;
+let google, flaky = 0, busy = 0; const PORT = 8911, U = `http://127.0.0.1:${PORT}`, got = []; let proc, svc;
 const ecdh = crypto.createECDH('prime256v1'); ecdh.generateKeys(); const auth = crypto.randomBytes(16);
 const api = (p, b, key = 'k') => fetch(U + '/api/' + p, { method: 'POST', headers: { Authorization: 'Bearer ' + key }, body: JSON.stringify(b || {}) });
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -16,7 +16,7 @@ function decrypt(b) {
 }
 before(async () => {
   google = fakeGoogle(8913);
-  svc = http.createServer((q, r) => { const c = []; q.on('data', x => c.push(x)).on('end', () => { got.push({ h: q.headers, m: decrypt(Buffer.concat(c)), at: Date.now() }); r.writeHead(q.url === '/gone' ? 410 : 201).end(); }); }).listen(8912);
+  svc = http.createServer((q, r) => { const c = []; q.on('data', x => c.push(x)).on('end', () => { got.push({ url: q.url, h: q.headers, m: decrypt(Buffer.concat(c)), at: Date.now() }); if (q.url === '/hang') return; if (q.url === '/flaky' && !flaky++) return r.writeHead(503).end(); if (q.url === '/busy' && !busy++) return r.writeHead(429, { 'Retry-After': '1' }).end(); r.writeHead(/^\/gone/.test(q.url) ? 410 : 201).end(); }); }).listen(8912);
   proc = spawn('npx', ['wrangler', 'dev', '--port', PORT, '--var', 'SYNC_KEY:k', '--var', 'TEST:1', '--var', 'GOOGLE_ID:id.apps.googleusercontent.com', '--var', 'GOOGLE_SECRET:shh', '--var', 'GOOGLE_BASE:http://127.0.0.1:8913', '--persist-to', mkdtempSync(tmpdir() + '/tack-')], { stdio: 'pipe', detached: true });
   let log = ''; proc.stdout.on('data', d => log += d); proc.stderr.on('data', d => log += d);
   for (let i = 0; i < 120; i++) { try { if ((await api('sync')).ok) return; } catch {} await sleep(500); } throw new Error(log);
@@ -143,4 +143,25 @@ test('calendar: connect, read, survive a lost permission, disconnect', async () 
   const n = google.calls.length; await day(); assert.equal(google.calls.length, n); // cached
   google.lost = true; await api('google/disconnect'); google.lost = false; assert.equal(google.revoked, 1); assert.equal((await day(true)).connected, false);
   await browse(start); google.lost = true; const gone = await day(true); assert.deepEqual([gone.connected, gone.lost], [false, true]); google.lost = false;
+});
+
+test('reminders: a stuck service holds nobody up, and brief failures are retried', async () => {
+  const keys = { p256dh: ecdh.getPublicKey('base64url'), auth: auth.toString('base64url') }, sub = u => api('push/sub', { endpoint: 'http://127.0.0.1:8912' + u, keys }); for (const u of ['/hang', '/flaky', '/busy']) await sub(u);
+  got.length = 0; const at = Math.ceil((Date.now() + 2500) / 6e4) * 6e4, when = k => { const d = new Date(at + k * 6e4).toISOString(); return { due: d.slice(0, 10), time: d.slice(11, 16) }; };
+  await api('sync', { changes: [item('settings', { tz: 'UTC', digest: '' }), item('one', { title: 'One', ...when(0) }), item('two', { title: 'Two', ...when(0) }), item('next', { title: 'Next', ...when(1) })] });
+  const seen = (u, id) => got.filter(g => g.url === u && g.m.id === id); await sleep(at - Date.now() + 5000); assert.ok(seen('/ok', 'one').length && seen('/ok', 'two').length, 'healthy device is on time');
+  await sleep(at + 64000 - Date.now()); const n = seen('/ok', 'next')[0]; assert.ok(n && n.at - at - 6e4 < 3000, 'next reminder is on time too');
+  for (const u of ['/flaky', '/busy']) for (const id of ['one', 'two']) assert.ok(seen(u, id).length >= 1, `${u} ${id} arrived after a retry`);
+  await api('push/unsub', { endpoint: 'http://127.0.0.1:8912/hang' });
+});
+test('an expired subscription is refused, so the device signs up again', async () => {
+  const keys = { p256dh: ecdh.getPublicKey('base64url'), auth: auth.toString('base64url') }, endpoint = 'http://127.0.0.1:8912/gone2';
+  assert.equal((await api('push/sub', { endpoint, keys })).status, 200); await api('push/test'); const r = await api('push/sub', { endpoint, keys }); assert.equal(r.status, 410); assert.equal((await r.json()).code, 'gone');
+});
+test('AI jobs: one computer at a time', async () => {
+  const go = (job, by) => api('job', { job, by }).then(r => r.json()); assert.equal((await go('t/wPlan/1', 'mac')).mine, true); const b = await go('t/wPlan/1', 'chrome'); assert.equal(b.mine, false); assert.ok(b.wait > 1e5); assert.equal((await go('t/wPlan/1', 'mac')).mine, true); assert.equal((await go('t/wPlan/2', 'chrome')).mine, true);
+});
+test('timestamps from the future are brought back, also inside steps', async () => {
+  const f = Date.now() + 864e5; await api('sync', { changes: [{ id: 'fut', v: { title: 'a', steps: [{ id: 's', t: 's', d: 0, u: f }] }, t: { title: f, steps: f } }] });
+  const i = (await (await api('sync', { since: 0 })).json()).items.find(i => i.id === 'fut'); assert.ok(i.t.title <= Date.now() && i.v.steps[0].u <= Date.now());
 });

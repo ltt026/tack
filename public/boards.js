@@ -1,7 +1,8 @@
 // Boards inside the private app: keeps one small store per board, so tasks you took show up in Now.
 import { items, put, settings, api, emit, onChange, uid, local } from './store.js';
 import { createStore, home } from './sync.js';
-import { steps, wall } from './core.js';
+import { steps } from './core.js';
+import { signUp } from './parts.js';
 
 const open = new Map(); // board id -> its store
 const records = () => [...items.values()].filter(i => i.v.board && !i.v.del);
@@ -33,13 +34,13 @@ export async function boardAction(id, what) {
   if (what === 'delete') put('board:' + id, { del: 1 }); else { put('board:' + id, { token: r.token }); const p = local.get('boardPush', {}); delete p[id]; local.set('boardPush', p); }
   refresh(); return true;
 }
-/** Get reminders on this device for board tasks with your name on them. */
+/** Get reminders on this device for board tasks with your name on them. Checks once per visit, and again after a new link. */
+const checked = new Set();
 export async function joinPush(force) {
-  if (!local.get('push', 0) || !settings().me || !('serviceWorker' in navigator)) return;
-  const sub = await (await navigator.serviceWorker.ready).pushManager?.getSubscription(); if (!sub) return;
+  const me = settings().me; if (!local.get('push', 0) || !me || !('serviceWorker' in navigator)) return;
   for (const [id, s] of open) {
-    const me = settings().me, done = local.get('boardPush', {}); if ((!force && done[id] === me) || s.state.status !== 'synced') continue;
-    const r = await s.api('push/sub', { ...sub.toJSON(), who: me }).catch(() => null); if (r?.ok) local.set('boardPush', { ...local.get('boardPush', {}), [id]: me });
+    const now = `${me}|${s.state.key.split('.')[1]}`, known = checked.has(id + now) && local.get('boardPush', {})[id] === now; if ((!force && known) || s.state.status !== 'synced') continue;
+    checked.add(id + now); try { const r = await signUp(s.api, { who: me }); if (!r.problem) local.set('boardPush', { ...local.get('boardPush', {}), [id]: now }); } catch { checked.delete(id + now); }
   }
 }
 let joining; const asked = new Set();

@@ -1,14 +1,15 @@
 import { html, render, useState, useEffect, useRef } from './vendor/ui.js';
 import * as C from './core.js';
 import { items, put, settings, state, onChange, open as openDb, sync, link, api, uid, local, emit, dirty, tooBig } from './store.js';
-import { I, P, Text, Check, dayLabel, plural, copyText, isMobile, installed, subscribe } from './parts.js';
+import { I, P, Text, Check, dayLabel, plural, copyText, isMobile, installed, signUp } from './parts.js';
 import { boards, boardTasks, newBoard, boardAction, boardCall, boardLink, sendTo, finishBoardTask, startBoards, joinPush } from './boards.js';
-import { suggest, findTime, slotsOn, toMin, toTime } from './plan.js';
+import { suggest, findTime, slotsOn } from './plan.js';
 import { Calendar } from './day.js';
 import { cal, left, freeMinutes, eventsOn, startCalendar, loadCalendar, connectCalendar, disconnectCalendar } from './calendar.js';
 import { home } from './sync.js';
 import { ai, connect, start as startAi, want, pending, KINDS, fromSuggestion, BROWSER_MODEL } from './ai.js';
 
+const mac = globalThis.TACK;
 const ui = { view: 'now', list: '', sel: '', q: '', toast: null, settings: false, day: '', week: local.get('week', 0) };
 const go = o => { Object.assign(ui, o); emit(); };
 const today = () => C.wall(Date.now(), settings().tz).date;
@@ -202,12 +203,19 @@ function Detail({ it }) {
 // ---------- settings ----------
 async function enablePush() {
   try {
-    const { key } = await (await api('push/key')).json(), { sub, problem } = await subscribe(key); if (problem) return toast(problem);
-    if (!(await api('push/sub', sub.toJSON())).ok) throw 0;
-    local.set('push', 1); emit(); joinPush(true); await api('push/test');
-  } catch { toast("Couldn't turn on reminders. Check your connection and try again."); }
+    const { problem } = await signUp(api); if (problem) return toast(problem);
+    local.set('push', 1); local.set('pushLost', 0); emit(); joinPush(true); await api('push/test');
+  } catch (e) { console.error(e); toast("Couldn't turn on reminders. Check your connection and try again."); }
 }
-async function disablePush() { const s = await (await navigator.serviceWorker.ready).pushManager.getSubscription(); if (s) { await api('push/unsub', { endpoint: s.endpoint }).catch(() => {}); await s.unsubscribe(); } local.set('push', 0); local.set('boardPush', {}); emit(); }
+/** Each visit, make sure the server can still reach this device. If not, fix it or say so. */
+let pushAt = 0;
+async function checkPush() {
+  if (mac || !local.get('push', 0) || state.status !== 'synced' || Date.now() - pushAt < 216e5) return; pushAt = Date.now();
+  const lost = () => { local.set('push', 0); local.set('pushLost', 1); emit(); };
+  if (globalThis.Notification?.permission !== 'granted') return lost();
+  try { const { problem, renewed } = await signUp(api); if (problem) return lost(); if (renewed) joinPush(true); } catch (e) { if (e.name === 'NotAllowedError' || e.name === 'InvalidStateError') lost(); else pushAt = 0; }
+}
+async function disablePush() { const s = await (await navigator.serviceWorker.ready).pushManager.getSubscription(); if (s) { await api('push/unsub', { endpoint: s.endpoint }).catch(() => {}); await s.unsubscribe(); } local.set('push', 0); local.set('pushLost', 0); local.set('boardPush', {}); emit(); }
 
 function importFile(e) {
   const f = e.target.files[0]; if (!f) return; e.target.value = '';
@@ -242,7 +250,7 @@ function Settings() {
     ${globalThis.TACK ? html`<p>${local.get('notify', 0) ? 'On. macOS shows them even when Tack is closed.' : 'Off in this app.'} If they are also on in Chrome, turn those off so you don\'t get two.</p>
       <p class="acts">${local.get('notify', 0) ? html`<button class="lnk" onClick=${() => { local.set('notify', 0); TACK.send('alerts', []); emit(); }}>Turn off</button>` : html`<button class="btn" onClick=${() => TACK.send('notify')}>Turn on reminders</button>`}</p>
       <label class="chkl"><input type="checkbox" checked=${!!local.get('login', 0)} onChange=${e => { local.set('login', e.target.checked ? 1 : 0); TACK.send('login', e.target.checked); emit(); }} />Open Tack when I log in</label>
-      <p class="hint">Control Option T adds a task from anywhere.</p>` : html`<p>${on ? 'On. Timed tasks alert you here even when Tack is closed.' : 'Off on this device.'}</p>
+      <p class="hint">Control Option T adds a task from anywhere.</p>` : html`<p>${on ? 'On. Timed tasks alert you here even when Tack is closed.' : local.get('pushLost', 0) ? 'They stopped working on this device. Turn them on again.' : 'Off on this device.'}</p>
     <p class="acts">${on ? html`<button class="lnk" onClick=${() => api('push/test')}>Send a test</button><button class="lnk" onClick=${disablePush}>Turn off</button>` : html`<button class="btn" onClick=${enablePush}>Turn on reminders</button>`}</p>`}
     <label class="line">Morning summary<input type="time" value=${s.digest} onChange=${e => set({ digest: e.target.value })} /></label>
     <p class="hint">What's due, what's late and who to chase. Clear the time to turn it off.</p>
@@ -290,7 +298,7 @@ function Link() {
       if (!await link(key)) throw new Error("That didn't work. Check it and try again.");
     } catch (x) { setErr(x.name === 'TypeError' ? "Can't reach the server. Check your connection." : x.message); } setB(false);
   };
-  return html`<main class="link"><h1>Tack</h1><p>On a device that already has Tack, open Settings and choose <b>Get a code</b>.</p>
+  return html`<main class="link"><h1>Tack</h1>${state.unsaved && html`<p class="bad" role="alert">This browser is blocking storage, often because the window is private. Tack can't remember anything here, so use a normal window.</p>`}<p>On a device that already has Tack, open Settings and choose <b>Get a code</b>.</p>
     <form onSubmit=${submit}><input aria-label="Code" placeholder="ABCD-2345" value=${v} onInput=${e => setV(e.target.value)} autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" /><button class="btn" disabled=${!v.trim() || busy}>Link device</button></form>
     ${err && html`<p class="bad" role="alert">${err}</p>`}${isMobile && !installed && html`<p class="hint">For reminders, first tap Share, then Add to Home Screen, and link from the Home Screen app.</p>`}</main>`;
 }
@@ -325,7 +333,7 @@ function App() {
   const lists = Object.entries(all.reduce((o, i) => (i.v.list && (o[i.v.list] = (o[i.v.list] || 0) + 1), o), {})).sort();
   if (ui.list && !lists.some(l => l[0] === ui.list)) ui.list = '';
   const gs = groups(), empty = gs.every(g => !g[1].length), sel = ui.sel && items.get(ui.sel), wait = pending().length;
-  const status = tooBig.size ? `${plural(tooBig.size, 'task')} too long to sync` : ai.busy && ai.busy !== 'Connecting' ? ai.busy : state.status === 'offline' ? (dirty.size ? 'Offline, saved here' : 'Offline') : wait && !ai.ready ? `${plural(wait, 'request')} for your Mac` : '';
+  const status = state.unsaved ? "Can't save on this device. Keep Tack open until it has synced." : tooBig.size ? `${plural(tooBig.size, 'task')} too long to sync` : ai.busy && ai.busy !== 'Connecting' ? ai.busy : state.status === 'offline' ? (dirty.size ? 'Offline, saved here' : 'Offline') : wait && !ai.ready ? `${plural(wait, 'request')} for your Mac` : '';
   const wide = innerWidth > 900, week = ui.view === 'day' && ui.week && wide;
   return html`<div class=${`app ${sel || ui.settings ? 'has-pane' : ''} ${week ? 'wide' : ''}`}>
     <main>
@@ -334,7 +342,7 @@ function App() {
       ${ui.view === 'day' && !ui.q ? html`<${Calendar} tz=${settings().tz} tasks=${tasks()} eventsOn=${eventsOn} plan=${planFor} day=${ui.day || t} week=${week} wide=${wide} on=${{ day: d => { go({ day: d === today() ? '' : d }); loadCalendar(false, d); }, week: w => { local.set('week', w ? 1 : 0); go({ week: w }); }, open: id => go({ sel: id, settings: false }), toggle, accept: acceptPlan, skip: skipIdea, move: (id, n, s) => { const was = items.get(id).v.slots; setSlot(id, n, { s }); toast(`Moved to ${s}`, () => put(id, { slots: was })); } }} />` : html`<div class="bar"><input type="search" class="search" aria-label="Search" placeholder="Search" value=${ui.q} onInput=${e => go({ q: e.target.value })} onKeyDown=${e => { if (e.key === 'Escape') { go({ q: '' }); e.target.blur(); } }} />
         ${lists.length > 0 && html`<div class="lists">${lists.map(([l, c]) => html`<button aria-pressed=${ui.list === l} onClick=${() => go({ list: ui.list === l ? '' : l })}>#${l} <i>${c}</i></button>`)}</div>`}</div>
       <div class="scroll" id="main">
-        ${ui.view === 'boards' && !ui.q ? html`<${Boards} />` : html`${ui.view === 'now' && !ui.q && !ui.list && html`<${Today} />`}${empty ? html`<div class="empty"><p>${ui.q ? 'No matches.' : EMPTY[ui.view][0]}</p><p>${ui.q ? 'Search looks at titles, notes, people and lists.' : EMPTY[ui.view][1]}</p></div>` : gs.map(([name, list, tone, more]) => html`<${Group} key=${name} name=${name} list=${list} tone=${tone} more=${more} />`)}`}
+        ${ui.view === 'boards' && !ui.q ? html`<${Boards} />` : html`${ui.view === 'now' && local.get('pushLost', 0) ? html`<p class="status" role="alert">Reminders stopped working on this device. <button class="lnk" onClick=${enablePush}>Turn them on again</button></p>` : ''}${ui.view === 'now' && !ui.q && !ui.list && html`<${Today} />`}${empty ? html`<div class="empty"><p>${ui.q ? 'No matches.' : EMPTY[ui.view][0]}</p><p>${ui.q ? 'Search looks at titles, notes, people and lists.' : EMPTY[ui.view][1]}</p></div>` : gs.map(([name, list, tone, more]) => html`<${Group} key=${name} name=${name} list=${list} tone=${tone} more=${more} />`)}`}
         ${status && html`<p class="status" role="status">${status}</p>`}
       </div>`}
       ${ui.view !== 'boards' && html`<${QuickAdd} />`}
@@ -352,11 +360,11 @@ addEventListener('keydown', e => {
 });
 
 // ---------- the Mac app ----------
-const mac = globalThis.TACK; let alertT;
+let alertT;
 /** Hand macOS the coming reminders, so they arrive even when the app is closed. */
 function alerts() {
   if (!local.get('notify', 0)) return; const s = settings(), now = Date.now(), out = [], mine = boardTasks();
-  for (const { id, v } of [...tasks(), ...mine.map(i => ({ id: '', v: { ...i.v, who: '' } }))]) for (const at of C.alertTimes(v, s)) if (at > now) { const step = C.nextStep(v), slot = (v.slots || []).find(x => C.epochOf(x.d, x.s, s.tz) === at); out.push({ id, at, title: v.title, body: [slot ? `Planned for now, ${mins(slot.m)}` : v.rem ? `Due ${v.time}` : '', step ? `Start with: ${step}` : ''].filter(Boolean).join('. ') }); }
+  for (const { id, v } of [...tasks(), ...mine.map(i => ({ id: '', v: { ...i.v, who: '' } }))]) for (const at of C.alertTimes(v, s)) if (at > now) { const step = C.nextStep(v), slot = (v.slots || []).find(x => C.epochOf(x.d, x.s, s.tz) === at); out.push({ id, at, title: v.title, body: [slot ? `Planned for now, ${mins(slot.m)}` : v.rem && v.due && v.time ? C.dueText(v, at, s.tz) : '', step ? `Start with: ${step}` : ''].filter(Boolean).join('. ') }); }
   if (s.digest) for (let k = 0; k < 3; k++) { const at = C.epochOf(C.addDays(today(), k), s.digest, s.tz), d = at > now && C.digest(tasks(), s, at); if (d) out.push({ id: '', at, title: d.title, body: d.body }); }
   mac.send('alerts', out.sort((a, b) => a.at - b.at).slice(0, 60));
 }
@@ -377,7 +385,7 @@ const route = () => {
     const tz = Intl.DateTimeFormat().resolvedOptions().timeZone; if (state.status !== 'synced' || local.get('tz') === tz) return;
     local.set('tz', tz); if (items.get('settings')?.v.tz !== tz) put('settings', { tz, digest: settings().digest });
   };
-  onChange(zone); zone();
+  onChange(zone); zone(); onChange(checkPush); checkPush();
   const badge = () => { const n = tasks().filter(i => ['late', 'today', 'chase'].includes(C.bucket(i.v, today()))).length; if (mac) return mac.send('badge', n); n ? navigator.setAppBadge?.(n)?.catch?.(() => {}) : navigator.clearAppBadge?.()?.catch?.(() => {}); };
   onChange(badge); badge(); addEventListener('hashchange', route);
   if (mac) { mac.allowed = ok => { local.set('notify', ok ? 1 : 0); emit(); alerts(); if (!ok) toast('Allow Tack under System Settings, Notifications'); }; onChange(() => { clearTimeout(alertT); alertT = setTimeout(alerts, 1500); }); setInterval(alerts, 36e5); alerts(); }

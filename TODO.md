@@ -10,15 +10,7 @@ A daily review adds to this file. Tick things off, reorder or reword them freely
 
 Each one was reproduced against the current code.
 
-- [ ] **Reminders can stop without any sign.** If a push subscription expires, the server drops it but Settings still says "On". Check with the server each time the app opens, and subscribe again if needed. (S)
-- [ ] **A reminder is lost if the push service is down for a moment.** The server tries twice, 1.5 seconds apart, then gives up. If the service says "too many requests", it doesn't retry at all. Save failed reminders and try again over the next few minutes, in `alarm()` and `push()` in `src/worker.js`. (M)
-- [ ] **Edits can be lost after storage drops out.** Browsers, iOS above all, can close the app's local database in the background. After that, every edit fails until the app is reloaded. Reopen the database and retry in `sync.js`. (M)
-- [ ] **A wrong clock blocks later edits.** If a device whose clock runs fast edits a task offline, it ignores newer edits to that field until its clock catches up. After a sync, take the server's version of the timestamp in `sync.js`. (S)
-- [ ] **"New link" stops board reminders for good.** It removes every device from the board's reminders, including your own. People who open the new link don't see "Remind me" again, because their browser still thinks it's on. Your other devices don't rejoin either. Remember which link each device signed up with, and sign up again when it changes, in `board.js` and `boards.js`. (S)
-- [ ] **"1 day before" reminders are misleading.** The alert the day before says "Due 17:00", as if it were today. With "Keep reminding me" on, all the repeats also come the day before, and none near the due time. Add "tomorrow" to the text in `src/worker.js` and `app.js`, and count repeats from the due time in `alertTimes` in `core.js`. (S)
-- [ ] **Two AI computers do the same job twice.** With Chrome and the Mac app both connected to LM Studio, a plan gets every step twice. Claim a job on the server before running it. (M)
-- [ ] **One stuck push service holds up every reminder.** If it accepts a message but never answers, later reminders wait, even for your other devices. In a local test, two were still missing after two and a half minutes. Add a 10 second limit to the request in `src/push.js`. (S)
-- [ ] **A blank page when storage is blocked,** as in some private windows. Show a message instead. (S)
+None known right now.
 
 ## Before v1.0.0
 
@@ -28,7 +20,7 @@ The first production release: a GitHub release tagged `v1.0.0`. The automatic Ma
 - [ ] **A stable way for other apps to use tasks.** `/api/add` can already add one. Add reading open tasks, optionally for one list, and finishing a task by id. Keep `/api/sync` for Tack itself, so it can still change (M)
 - [ ] Describe those calls in `docs/API.md`, with a version in the address and a promise not to break it (S)
 - [ ] Tests for those calls: wrong key, removed key, finishing the same task twice, and finishing a repeating task (S)
-- [ ] Clear everything under Bugs
+- [ ] Nothing left under Bugs
 - [ ] Finish "Run on a real iPhone, iPad and live Cloudflare" and "Connect a real Google account" under Checks
 - [ ] Tag `v1.0.0` and list what changed (S)
 
@@ -85,7 +77,7 @@ Today everyone runs their own copy. One service that anyone can join needs these
 - [ ] Run on a real iPhone, iPad and live Cloudflare: reminders, offline, pairing
 - [ ] Connect a real Google account: calendar, board sign-in, and sign-in from an iPhone Home Screen app
 - [ ] Try the prompts on Qwen3.5 4B with 20 real tasks, and note which plans are useful
-- [ ] Run the tests on GitHub for every push (S)
+- [ ] Run the tests on GitHub for every push, with a check for undefined names. One slipped past the other tests (S)
 - [ ] Add the two-device browser test to the repo. It has only been run by hand so far (M)
 
 ## Not doing
@@ -93,6 +85,17 @@ Today everyone runs their own copy. One service that anyone can join needs these
 Nothing yet.
 
 ## Done
+
+2027-01-01
+- [x] Expired reminder sign-ups renew themselves, or Tack says reminders stopped
+- [x] Reminders that fail to send are saved and retried for up to an hour
+- [x] One stuck push service no longer delays other devices
+- [x] Board reminders carry on after "New link"
+- [x] "1 day before" alerts say "tomorrow", and repeats follow the due time
+- [x] Edits are kept and saved again when the browser drops its storage
+- [x] A fast clock no longer blocks newer edits
+- [x] Only one computer works on each AI request
+- [x] Blocked storage shows a message instead of a blank page
 
 2026-12-31
 - [x] Tasks too long to sync now say so, instead of looking synced

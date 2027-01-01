@@ -170,12 +170,17 @@ export function alertTimes(v, s) {
   if (v.del || v.done || !v.title) return [];
   const o = [];
   if (v.due && v.time && v.rem !== -1) {
-    const t = epochOf(v.due, v.time, s.tz) - (v.rem || 0) * 6e4;
-    o.push(t); if (v.nag) for (const m of [15, 30, 60, 120]) o.push(t + m * 6e4);
+    const due = epochOf(v.due, v.time, s.tz);
+    o.push(due - (v.rem || 0) * 6e4); if (v.nag) for (const m of [0, 15, 30, 60, 120]) if (m || v.rem) o.push(due + m * 6e4); // repeats follow the due time, not the early alert
   }
   for (const x of v.slots || []) o.push(epochOf(x.d, x.s, s.tz)); // times you planned to work on it
   if (v.who && v.chase && !s.digest) o.push(epochOf(v.chase, '09:00', s.tz));
   return o.filter(Number.isFinite).sort((a, b) => a - b);
+}
+/** "Due 17:00", "Due tomorrow 17:00" or "Due 5 Jan 17:00", as read at a given moment. */
+export function dueText(v, at, tz) {
+  const n = daysBetween(wall(at, tz).date, v.due), [, m, d] = v.due.split('-');
+  return `Due ${n === 0 ? '' : n === 1 ? 'tomorrow ' : n === -1 ? 'yesterday ' : `${+d} ${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][m - 1]} `}${v.time}`;
 }
 export function nextAlert(v, s, fired, now) {
   const all = alertTimes(v, s), ok = t => t > fired && t > now - 6e5;

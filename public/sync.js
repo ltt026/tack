@@ -12,28 +12,55 @@ export function createStore(name, base) {
   const onChange = f => (subs.add(f), () => subs.delete(f));
   const emit = () => { if (queued) return; queued = true; queueMicrotask(() => { queued = false; subs.forEach(f => f()); }); };
   const setStatus = s => { if (state.status !== s) { state.status = s; emit(); } };
-  const setMeta = (k, v) => db.transaction('meta', 'readwrite').objectStore('meta').put(v, k);
 
-  async function open() {
+  // ---- storage: browsers can close the database at any time, so writes wait here until they're safely stored ----
+  const todo = { ids: new Set(), exact: new Set(), meta: new Map() }; let loaded = false, fixing;
+  const setMeta = (k, v) => persist([], { [k]: v });
+  async function connect() {
     const r = indexedDB.open(name, 1);
     r.onupgradeneeded = () => { r.result.createObjectStore('items', { keyPath: 'id' }); r.result.createObjectStore('meta'); };
-    db = await wait(r);
-    const t = db.transaction(['items', 'meta'], 'readonly');
-    const [all, c, e, k] = await Promise.all([wait(t.objectStore('items').getAll()), ...['cursor', 'epoch', 'key'].map(x => wait(t.objectStore('meta').get(x)))]);
-    for (const x of all) { items.set(x.id, merge(x.item, items.get(x.id) || { v: {}, t: {} })); if (x.dirty) dirty.add(x.id); }
-    cursor = c || 0; epoch = e || ''; state.key ||= k || ''; emit();
+    const d = await wait(r); d.onclose = () => { if (db === d) db = null; }; d.onversionchange = () => d.close(); return db = d;
   }
-  function save(ids) {
-    // merge with what's on disk so two open windows can't overwrite each other
-    const s = db.transaction('items', 'readwrite').objectStore('items');
-    for (const id of ids) { const g = s.get(id); g.onsuccess = () => s.put({ id, item: g.result ? merge(g.result.item, items.get(id)) : items.get(id), dirty: dirty.has(id) }); }
+  /** Store these records and settings together. exact: replace what's stored instead of merging with it. */
+  function persist(ids, meta = {}, exact = []) {
+    for (const id of ids) todo.ids.add(id); for (const id of exact) { todo.ids.add(id); todo.exact.add(id); } for (const k in meta) todo.meta.set(k, meta[k]);
+    return write();
+  }
+  function write() {
+    if (!todo.ids.size && !todo.meta.size) return Promise.resolve(true);
+    const ids = [...todo.ids], exact = new Set(todo.exact), meta = [...todo.meta];
+    return new Promise(ok => {
+      const failed = () => { for (const id of ids) todo.ids.add(id); for (const id of exact) todo.exact.add(id); for (const [k, v] of meta) if (!todo.meta.has(k)) todo.meta.set(k, v); repair(); ok(false); };
+      try {
+        const t = db.transaction(['items', 'meta'], 'readwrite'), s = t.objectStore('items'), m = t.objectStore('meta');
+        todo.ids.clear(); todo.exact.clear(); todo.meta.clear();
+        t.oncomplete = () => { if (state.unsaved) { state.unsaved = false; emit(); } ok(true); }; t.onabort = failed;
+        // merge with what's on disk so two open windows can't overwrite each other
+        for (const id of ids) { const g = s.get(id); g.onsuccess = () => s.put({ id, item: g.result && !exact.has(id) ? merge(g.result.item, items.get(id)) : items.get(id), dirty: dirty.has(id) }); }
+        for (const [k, v] of meta) m.put(v, k);
+      } catch { failed(); }
+    });
+  }
+  function repair() { // reopen and try again, and say so if that keeps failing
+    if (fixing || closed) return; let tries = 0;
+    const go = async () => { try { db = null; await connect(); fixing = null; write(); } catch { if (++tries === 2) { state.unsaved = true; emit(); } fixing = setTimeout(go, Math.min(500 * 2 ** tries, 30000)); } };
+    fixing = setTimeout(go, 50);
+  }
+  async function open() {
+    try {
+      await connect(); const t = db.transaction(['items', 'meta'], 'readonly');
+      const [all, c, e, k] = await Promise.all([wait(t.objectStore('items').getAll()), ...['cursor', 'epoch', 'key'].map(x => wait(t.objectStore('meta').get(x)))]);
+      for (const x of all) { items.set(x.id, merge(x.item, items.get(x.id) || { v: {}, t: {} })); if (x.dirty) dirty.add(x.id); }
+      cursor = c || 0; epoch = e || ''; state.key ||= k || '';
+    } catch { db = null; state.unsaved = true; } // no storage here: carry on in memory, and the page says so
+    loaded = true; emit();
   }
   /** Change some fields of a record (creates it if new). */
   function put(id, fields) {
     const now = Date.now() + skew, old = items.get(id), t = {};
     for (const k in fields) t[k] = Math.max(now, (old?.t[k] || 0) + 1);
     if (fields.steps) fields = { ...fields, steps: stampSteps(old?.v.steps, fields.steps, t.steps) };
-    items.set(id, merge(old, { id, v: fields, t })); dirty.add(id); save([id]); emit(); soon();
+    items.set(id, merge(old, { id, v: fields, t })); dirty.add(id); emit(); soon(); persist([id]);
   }
   const soon = (ms = 250) => { clearTimeout(timer); if (!closed) timer = setTimeout(sync, ms); };
   const api = (path, body) => fetch(base + path, { method: 'POST', headers: { Authorization: 'Bearer ' + state.key }, body: JSON.stringify(body || {}) });
@@ -50,7 +77,7 @@ export function createStore(name, base) {
     return out;
   }
   async function sync() {
-    if (!state.key || !db || closed) return;
+    if (!state.key || !loaded || closed) return;
     if (busy) { again = true; return; }
     busy = true;
     try {
@@ -60,16 +87,21 @@ export function createStore(name, base) {
         if (!r.ok) throw new Error(r.status);
         const d = await r.json(), refused = new Set(d.rejected); skew = d.now - Date.now(); if (d.me && d.me !== state.me) { state.me = d.me; emit(); } if (d.people) state.people = d.people;
         if (epoch && epoch !== d.epoch) { cursor = 0; epoch = d.epoch; for (const id of items.keys()) dirty.add(id); setMeta('epoch', epoch); continue; } // server was reset: send everything again
-        if (epoch !== d.epoch) setMeta('epoch', epoch = d.epoch);
-        const touched = new Set(batch.map(b => b.id));
+        epoch = d.epoch;
+        const touched = new Set(batch.map(b => b.id)), reset = new Set();
         for (const { id, stamp } of batch) {
           if (refused.has(id)) { tooBig.set(id, stamp); emit(); continue; }
           if (tooBig.delete(id)) emit();
           if (JSON.stringify(items.get(id).t) === stamp) dirty.delete(id);
         }
-        for (const it of d.items) { items.set(it.id, merge(items.get(it.id), it)); touched.add(it.id); }
-        if (touched.size) save(touched);
-        if (d.seq !== cursor) setMeta('cursor', cursor = d.seq);
+        // A clock that runs fast stamps edits in the future, and nothing newer would ever win. Take the server's stamp instead.
+        const sent = new Map(batch.map(b => [b.id, b.it.t]));
+        for (const it of d.items) {
+          const mine = items.get(it.id);
+          if (mine) { const c = { id: it.id, v: { ...mine.v }, t: { ...mine.t } }; let hit = false; for (const k in it.t) if (mine.t[k] > d.now && (mine.t[k] === sent.get(it.id)?.[k] || !dirty.has(it.id))) { c.v[k] = it.v[k]; c.t[k] = it.t[k]; hit = true; } if (hit) { items.set(it.id, c); reset.add(it.id); } }
+          items.set(it.id, merge(items.get(it.id), it)); touched.add(it.id);
+        }
+        cursor = d.seq; persist(touched, { cursor, epoch }, reset); // together, so the bookmark can't get ahead of the data
         more = d.more || [...dirty].some(id => tooBig.get(id) !== JSON.stringify(items.get(id).t));
         if (d.items.length) emit();
       }
@@ -84,14 +116,14 @@ export function createStore(name, base) {
     me.onmessage = e => { alive = true; if (+e.data > cursor) soon(30); };
     me.onclose = () => { clearInterval(beat); if (!closed && document.visibilityState === 'visible') setTimeout(sync, backoff); backoff = Math.min(backoff * 2, 60000); };
   }
-  function setKey(key) { if (key === state.key) return; state.key = key; state.pendingAuth = false; if (db) setMeta('key', key); ws?.close(); soon(0); }
+  function setKey(key) { if (key === state.key) return; state.key = key; state.pendingAuth = false; state.status = 'offline'; if (loaded) setMeta('key', key); ws?.close(); soon(0); }
   async function link(key) {
     state.key = key; const r = await api('sync', { since: 0 }).catch(() => null);
     if (!r?.ok) { state.key = ''; return false; }
-    await wait(setMeta('key', key)); await sync(); return true;
+    setMeta('key', key); await sync(); return true;
   }
   const wake = () => { if (document.visibilityState === 'visible') soon(0); };
   addEventListener('online', wake); addEventListener('focus', wake); document.addEventListener('visibilitychange', wake);
-  function close() { closed = true; clearTimeout(timer); ws?.close(); removeEventListener('online', wake); removeEventListener('focus', wake); document.removeEventListener('visibilitychange', wake); }
+  function close() { closed = true; clearTimeout(timer); clearTimeout(fixing); ws?.close(); removeEventListener('online', wake); removeEventListener('focus', wake); document.removeEventListener('visibilitychange', wake); }
   return { items, dirty, tooBig, state, onChange, emit, open, put, sync, soon, api, link, setKey, close };
 }

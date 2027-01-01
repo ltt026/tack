@@ -1,5 +1,5 @@
 // Finds time for tasks. Plain rules, no AI: the same day always gives the same plan.
-import { epochOf, wall, addDays, daysBetween, score, bucket, dow } from './core.js';
+import { wall, addDays, daysBetween, score, dow } from './core.js';
 export const toMin = t => +t.slice(0, 2) * 60 + +t.slice(3), toTime = m => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
 export const monday = d => addDays(d, -((dow(d) + 6) % 7));
 export const slotsOn = (v, d) => (v.slots || []).filter(s => s.d === d);

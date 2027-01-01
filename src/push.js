@@ -22,16 +22,16 @@ async function encrypt(sub, text) {
   const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce }, key, cat(te.encode(text), new Uint8Array([2]))));
   return cat(salt, new Uint8Array([0, 0, 16, 0, pub.length]), pub, ct);
 }
-/** Returns the push service's status code. */
+/** Returns the push service's status code, and how long it asked us to wait. Throws if it doesn't answer in 10 seconds. */
 export async function send(sub, payload, vapid, contact) {
   const enc = o => b64(te.encode(JSON.stringify(o)));
   const head = enc({ typ: 'JWT', alg: 'ES256' }) + '.' + enc({ aud: new URL(sub.endpoint).origin, exp: Math.floor(Date.now() / 1000) + 43200, sub: contact });
   const key = await crypto.subtle.importKey('jwk', vapid.jwk, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
   const jwt = head + '.' + b64(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, te.encode(head)));
   const r = await fetch(sub.endpoint, {
-    method: 'POST', body: await encrypt(sub, JSON.stringify(payload)),
+    method: 'POST', body: await encrypt(sub, JSON.stringify(payload)), signal: AbortSignal.timeout(10000),
     headers: { Authorization: `vapid t=${jwt}, k=${vapid.pub}`, 'Content-Encoding': 'aes128gcm', 'Content-Type': 'application/octet-stream', TTL: '86400', Urgency: 'high' },
   });
   await r.body?.cancel();
-  return r.status;
+  return { code: r.status, wait: +r.headers.get('Retry-After') || 0 };
 }

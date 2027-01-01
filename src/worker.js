@@ -1,5 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
-import { isDate, merge, nextAlert, alertTimes, digest, wall, epochOf, addDays, parse, nextStep, DEFAULTS } from '../public/core.js';
+import { isDate, dueText, merge, nextAlert, alertTimes, digest, wall, epochOf, addDays, parse, nextStep, DEFAULTS } from '../public/core.js';
 import { newVapid, send } from './push.js';
 import { cleanItem, boardDigests } from './board.js';
 import { hex, same, mac, ready, whoIs, signOut, begin, finish, revoke, access, events } from './google.js';
@@ -61,6 +61,8 @@ export class Store extends DurableObject {
     this.sql.exec(`CREATE TABLE IF NOT EXISTS items(id TEXT PRIMARY KEY, data TEXT NOT NULL, seq INTEGER NOT NULL, next INTEGER, fired INTEGER NOT NULL DEFAULT 0);
       CREATE INDEX IF NOT EXISTS i_seq ON items(seq); CREATE INDEX IF NOT EXISTS i_next ON items(next);
       CREATE TABLE IF NOT EXISTS subs(endpoint TEXT PRIMARY KEY, data TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS gone(endpoint TEXT PRIMARY KEY, at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS outbox(n INTEGER PRIMARY KEY AUTOINCREMENT, endpoint TEXT NOT NULL, payload TEXT NOT NULL, tries INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL, made INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS people(sub TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL, seen INTEGER NOT NULL, out INTEGER NOT NULL DEFAULT 0);
       CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT NOT NULL);`);
     if (!this.meta('epoch')) this.meta('epoch', crypto.randomUUID());
@@ -105,7 +107,7 @@ export class Store extends DurableObject {
   relink() { const g = this.meta('gen'); if (!g) return 0; this.meta('gen', g + 1); this.sql.exec('DELETE FROM subs'); this.hangUp(); return g + 1; }
   async endBoard() {
     if (!this.meta('board')) return;
-    for (const t of ['items', 'subs', 'people']) this.sql.exec('DELETE FROM ' + t); this.meta('gen', 0); this.meta('digestAt', 0); this.hangUp(); await this.ctx.storage.deleteAlarm();
+    for (const t of ['items', 'subs', 'people', 'outbox']) this.sql.exec('DELETE FROM ' + t); this.meta('gen', 0); this.meta('digestAt', 0); this.hangUp(); await this.ctx.storage.deleteAlarm();
   }
 
   // ---- the owner's Google Calendar ----
@@ -135,6 +137,7 @@ export class Store extends DurableObject {
         if (me) { if (c.v.doneBy) c.v.doneBy = me; if (c.v.by) { if (this.get(c.id)?.item.v.by) { delete c.v.by; delete c.t.by; } else c.v.by = me; } } // signed in: no writing as someone else
         if (typeof c?.id !== 'string' || c.id.length > 120 || !c.v || !c.t) continue;
         for (const k in c.t) if (!(c.t[k] <= now)) c.t[k] = now; // no timestamps from the future
+        if (Array.isArray(c.v.steps)) for (const s of c.v.steps) if (s?.u > now) s.u = now;
         const old = this.get(c.id), m = merge(old?.item, c), data = JSON.stringify(m);
         if (old && data === old.data) continue;
         if (data.length > 2e5 || (!old && room-- <= 0)) { rejected.push(c.id); continue; }
@@ -160,17 +163,18 @@ export class Store extends DurableObject {
   }
   async arm() {
     const a = this.sql.exec('SELECT MIN(next) n FROM items').one().n, d = this.meta('digestAt') || null;
-    const t = Math.min(a ?? Infinity, d ?? Infinity);
+    const q = this.sql.exec('SELECT MIN(at) n FROM outbox').one().n, t = Math.min(a ?? Infinity, d ?? Infinity, q ?? Infinity);
     if (t < Infinity) await this.ctx.storage.setAlarm(Math.max(t, Date.now() + 50)); else await this.ctx.storage.deleteAlarm();
   }
   async alarm() {
-    const now = Date.now(), s = this.settings(), out = [];
+    const now = Date.now(), s = this.settings(), n = this.board ? undefined : digest(this.live(), s, now)?.n || 0;
     if (this.board && !this.meta('gen')) return;
+    const out = { push: ({ to, ...p }) => this.queue({ ...p, n }, to) }; // saved at once, so a crash can't lose a reminder
     for (const r of this.sql.exec('SELECT * FROM items WHERE next<=? ORDER BY next', now + 500).toArray()) {
       const { v } = JSON.parse(r.data), step = nextStep(v), planned = (v.slots || []).find(x => Math.abs(epochOf(x.d, x.s, s.tz) - now) < 9e4), chase = v.who && v.chase && !(v.due && v.time);
       this.sql.exec('UPDATE items SET fired=?, next=? WHERE id=?', now + 500, alertTimes(v, s).find(t => t > now + 500) ?? null, r.id);
-      if (this.board) { if (v.to) out.push({ to: v.to, id: r.id, url: '/board?b=' + this.board, title: v.title, body: `${v.rem ? `Due ${v.time}. ` : ''}From ${this.get('board')?.item.v.name}` }); continue; }
-      out.push({ id: r.id, title: chase && !planned ? `Nudge ${v.who}` : v.title, body: planned ? `Planned for now, ${planned.m} min${step ? `. Start with: ${step}` : ''}` : chase ? v.title : [v.rem ? `Due ${v.time}` : '', step ? `Start with: ${step}` : v.notes?.slice(0, 120)].filter(Boolean).join('. ') });
+      if (this.board) { if (v.to) out.push({ to: v.to, id: r.id, url: '/board?b=' + this.board, title: v.title, body: `${v.rem && v.due ? `${dueText(v, now, s.tz)}. ` : ''}From ${this.get('board')?.item.v.name}` }); continue; }
+      out.push({ id: r.id, title: chase && !planned ? `Nudge ${v.who}` : v.title, body: planned ? `Planned for now, ${planned.m} min${step ? `. Start with: ${step}` : ''}` : chase ? v.title : [v.rem && v.due && v.time ? dueText(v, now, s.tz) : '', step ? `Start with: ${step}` : v.notes?.slice(0, 120)].filter(Boolean).join('. ') });
     }
     const at = this.meta('digestAt');
     if (this.board && at && at <= now + 500) { for (const d of boardDigests(this.live(), s.tz, now)) out.push({ ...d, id: 'digest-' + this.board, url: '/board?b=' + this.board, title: `${this.get('board')?.item.v.name}: ${d.title}` }); this.planDigest(now + 1000); }
@@ -178,20 +182,35 @@ export class Store extends DurableObject {
       const d = digest(this.live(), s, now), ev = (await this.calendar({ from: wall(now, s.tz).date, days: 1, fresh: true })).events.filter(e => !e.day && e.end > now);
       if (d || ev.length) out.push({ id: '', title: [d?.title, ev.length && `${ev.length} event${ev.length > 1 ? 's' : ''}`].filter(Boolean).join(', '), body: [d?.body, ev.length && `First up: ${wall(ev[0].start, s.tz).time} ${ev[0].title}`].filter(Boolean).join('\n') });
       this.planDigest(now + 1000); }
-    const n = this.board ? undefined : (digest(this.live(), s, now)?.n) || 0;
-    for (const { to, ...p } of out) await this.push({ ...p, n }, to);
+    await this.deliver();
     await this.arm();
   }
-  async push(payload, to) {
-    const vapid = await this.vapid(), contact = this.meta('origin') || 'https://example.com';
-    return Promise.all(this.sql.exec('SELECT * FROM subs').toArray().filter(r => !to || JSON.parse(r.data).who?.toLowerCase() === to.toLowerCase()).map(async r => {
-      for (let i = 0; i < 2; i++) {
-        let code = 0; try { code = await send(JSON.parse(r.data), payload, vapid, contact); } catch (e) { console.error('push', e.message); }
-        if (code === 404 || code === 410) { this.sql.exec('DELETE FROM subs WHERE endpoint=?', r.endpoint); return code; }
-        if (code && code < 500) return code;
-        await new Promise(f => setTimeout(f, 1500));
+  /** Who gets a message: every device, or on a board only the person it's for. */
+  listeners(to) { return this.sql.exec('SELECT * FROM subs').toArray().filter(r => !to || JSON.parse(r.data).who?.toLowerCase() === to.toLowerCase()); }
+  queue(payload, to) { const now = Date.now(); for (const r of this.listeners(to)) this.sql.exec('INSERT INTO outbox(endpoint,payload,at,made) VALUES(?,?,?,?)', r.endpoint, JSON.stringify(payload), now, now); }
+  async send(endpoint, payload) {
+    const sub = this.sql.exec('SELECT data FROM subs WHERE endpoint=?', endpoint).toArray()[0]; if (!sub) return { code: 410 };
+    let r; try { r = await send(JSON.parse(sub.data), payload, await this.vapid(), this.meta('origin') || 'https://example.com'); } catch (e) { console.error('push', e.message); r = { code: 0 }; }
+    if (r.code === 404 || r.code === 410) { // expired: remember it, so the device knows to sign up afresh
+      this.sql.exec('DELETE FROM subs WHERE endpoint=?', endpoint); this.sql.exec('INSERT OR REPLACE INTO gone VALUES(?,?)', endpoint, Date.now());
+      this.sql.exec('DELETE FROM gone WHERE endpoint NOT IN (SELECT endpoint FROM gone ORDER BY at DESC LIMIT 200)');
+    }
+    return r;
+  }
+  /** Send what's waiting. Devices go side by side, so one that hangs can't hold up the others. Failures are kept and retried for an hour. */
+  async deliver() {
+    const by = {}; for (const r of this.sql.exec('SELECT * FROM outbox WHERE at<=? ORDER BY n', Date.now() + 500).toArray()) (by[r.endpoint] ||= []).push(r);
+    await Promise.all(Object.entries(by).map(async ([endpoint, rows]) => {
+      for (const r of rows) {
+        const p = JSON.parse(r.payload), drop = () => this.sql.exec('DELETE FROM outbox WHERE n=?', r.n);
+        if (r.tries) { const v = p.id && this.get(p.id)?.item.v; if (v && (v.done || v.del)) { drop(); continue; } } // finished while we were retrying
+        const { code, wait } = await this.send(endpoint, p);
+        if (code === 404 || code === 410) { this.sql.exec('DELETE FROM outbox WHERE endpoint=?', endpoint); return; }
+        if (code && code < 500 && code !== 429 && code !== 408) { drop(); continue; }
+        const now = Date.now(), next = now + Math.max([30, 60, 120, 300][r.tries] || 600, Math.min(wait || 0, 900)) * 1000;
+        if (next - r.made > 36e5) drop(); else this.sql.exec('UPDATE outbox SET tries=tries+1, at=? WHERE n=?', next, r.n);
+        this.sql.exec('UPDATE outbox SET at=? WHERE endpoint=? AND at<?', next, endpoint, next); return; // the rest would fail the same way
       }
-      return 0;
     }));
   }
 
@@ -224,6 +243,11 @@ export class Store extends DurableObject {
 
     if (p === '/api/calendar') return isDate(b.from) ? json(await this.calendar({ from: b.from, fresh: !!b.fresh })) : json({ error: 'Bad date' }, 400);
     if (p === '/api/google/disconnect') { const g = this.meta('gcal'); if (g) { await revoke(this.env, g.refresh); this.meta('gcal', null); this.gkey = null; this.gday = {}; } return json({ ok: true }); }
+    if (p === '/api/job') { // one computer at a time works on an AI request
+      const now = Date.now(), jobs = Object.fromEntries(Object.entries(this.meta('jobs') || {}).filter(([, j]) => j.until > now)), k = String(b.job).slice(0, 200), held = jobs[k];
+      if (held && held.by !== b.by) return json({ mine: false, wait: held.until - now });
+      jobs[k] = { by: String(b.by).slice(0, 60), until: now + 18e4 }; this.meta('jobs', jobs); return json({ mine: true });
+    }
     if (p === '/api/pair') {
       const abc = 'ABCDEFGHJKMNPQRSTVWXYZ23456789', code = [...crypto.getRandomValues(new Uint8Array(8))].map(x => abc[x % abc.length]).join('');
       this.meta('pair', { code, exp: Date.now() + 6e5, tries: 0 }); return json({ code });
@@ -246,12 +270,13 @@ export class Store extends DurableObject {
       // board links are handed around, so only real push services are allowed there
       const host = (() => { try { return new URL(b.endpoint).hostname; } catch { return ''; } })(), known = /^(fcm\.googleapis\.com|updates\.push\.services\.mozilla\.com|(.+\.)?push\.apple\.com|(.+\.)?notify\.windows\.com)$/.test(host);
       const ok = (/^https:/.test(b.endpoint || '') && (!board || known)) || (this.env.TEST && b.endpoint);
+      if (this.sql.exec('SELECT 1 FROM gone WHERE endpoint=?', String(b.endpoint)).toArray()[0]) return json({ error: 'This subscription has expired', code: 'gone' }, 410);
       if (board && this.sql.exec('SELECT COUNT(*) n FROM subs').one().n >= 100) return json({ error: 'Too many devices' }, 429);
       if (!ok || !b.keys?.p256dh || !b.keys?.auth) return json({ error: 'Bad subscription' }, 400);
       this.sql.exec('INSERT OR REPLACE INTO subs VALUES(?,?)', b.endpoint, JSON.stringify({ endpoint: b.endpoint, keys: b.keys, ...(board ? { who: me ? me.name : String(b.who || '').slice(0, 40), ...(me ? { sub: me.sub } : {}), ...(owner ? { owner: 1 } : {}) } : {}) })); return json({ ok: true });
     }
     if (p === '/api/push/unsub') { this.sql.exec('DELETE FROM subs WHERE endpoint=?', String(b.endpoint)); return json({ ok: true }); }
-    if (p === '/api/push/test') return json({ codes: await this.push({ id: '', title: 'Reminders work', body: 'This is how Tack will reach you.' }) });
+    if (p === '/api/push/test') return json({ codes: await Promise.all(this.listeners().map(async r => (await this.send(r.endpoint, { id: '', title: 'Reminders work', body: 'This is how Tack will reach you.' })).code)) });
     return json({ error: 'Not found' }, 404);
   }
   webSocketMessage() {}

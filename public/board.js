@@ -1,8 +1,8 @@
 // The shared board page. Works for anyone with the link: no account, no access to the owner's list.
-import { html, render, useState, useEffect, useRef } from './vendor/ui.js';
+import { html, render, useState } from './vendor/ui.js';
 import { parse, wall, byWhen, steps, epochOf } from './core.js';
 import { createStore } from './sync.js';
-import { I, P, Text, Check, dayLabel, plural, copyText, isMobile, subscribe } from './parts.js';
+import { I, P, Text, Check, dayLabel, copyText, isMobile, signUp } from './parts.js';
 
 const ls = { get: (k, d) => { try { return JSON.parse(localStorage.getItem('tack.' + k)) ?? d; } catch { return d; } }, set: (k, v) => { try { localStorage.setItem('tack.' + k, JSON.stringify(v)); } catch {} } };
 const ui = { me: ls.get('me', ''), open: '', only: false, toast: null }; let store, id, toastT;
@@ -63,12 +63,14 @@ function Paste({ problem }) {
   const [v, setV] = useState(''), [err, setErr] = useState(problem || '');
   return html`<main class="link"><h1>Shared board</h1><p>Paste the board link you were sent.</p><form onSubmit=${e => { e.preventDefault(); const t = token(v); if (!t) return setErr("That isn't a board link."); location.hash = t; location.reload(); }}><input aria-label="Board link" value=${v} onInput=${e => setV(e.target.value)} autocomplete="off" /><button class="btn" disabled=${!v.trim()}>Open</button></form>${err && html`<p class="bad" role="alert">${err}</p>`}</main>`;
 }
-async function remind() {
+const signedAs = () => `${ui.me}|${store.state.key.split('.')[1]}`; // name and link version: a new link needs signing up again
+const reminded = () => ls.get('boardPush', {})[id] === signedAs();
+async function remind(quiet) {
+  const save = v => { const { [id]: _, ...rest } = ls.get('boardPush', {}); ls.set('boardPush', v ? { ...rest, [id]: v } : rest); draw(); };
   try {
-    const { key } = await (await store.api('push/key')).json(), { sub, problem } = await subscribe(key); if (problem) return toast(problem);
-    if (!(await store.api('push/sub', { ...sub.toJSON(), who: ui.me })).ok) throw 0;
-    ls.set('boardPush', { ...ls.get('boardPush', {}), [id]: ui.me }); toast("On. You'll be reminded about tasks with your name on them.");
-  } catch { toast("Couldn't turn on reminders. Try again."); }
+    const { problem } = await signUp(store.api, { who: ui.me }); if (problem) { save(); return quiet || toast(problem); }
+    save(signedAs()); if (!quiet) toast("On. You'll be reminded about tasks with your name on them.");
+  } catch (e) { console.error(e); if (!quiet) toast("Couldn't turn on reminders. Try again."); }
 }
 function Board() {
   const b = store.items.get('board');
@@ -81,8 +83,8 @@ function Board() {
   const free = all.filter(i => !i.v.done && !i.v.to).sort(order), doing = all.filter(i => !i.v.done && i.v.to).sort((a, c) => eq(c.v.to, ui.me) - eq(a.v.to, ui.me) || order(a, c)), done = all.filter(i => i.v.done).sort((a, c) => c.v.done - a.v.done);
   const here = Intl.DateTimeFormat().resolvedOptions().timeZone, share = () => { const url = location.origin + '/board#' + link(store.state.key); if (isMobile && navigator.share) navigator.share({ title: b.v.name, url }).catch(() => {}); else copyText(url, 'Link copied', toast); };
   return html`<div class="board"><header class="top">${ls.get('owner', 0) ? html`<a class="ic" href="/" aria-label="Back to Tack"><${I} d=${P.back} /></a>` : ''}<h1><${Text} aria-label="Board name" maxlength="80" value=${b.v.name} save=${x => x.trim() && store.put('board', { name: x.trim() })} /></h1><button class="lnk" onClick=${share}>Share</button></header>
-    <div class="bbar"><button aria-pressed=${ui.only} onClick=${() => go({ only: !ui.only })}>Only mine</button>${store.state.me ? html`<button title="Sign out" onClick=${() => confirm('Sign out of this board?') && signout()}>${ui.me}</button>` : html`<button onClick=${() => { const n = prompt('Your name on this board', ui.me)?.trim().slice(0, 40); if (n) { ls.set('me', n); go({ me: n }); } }}>You're ${ui.me}</button>`}${ls.get('boardPush', {})[id] !== ui.me && html`<button onClick=${remind}>Remind me</button>`}
-      ${store.state.status === 'offline' && html`<span class="hint">Offline${store.dirty.size ? ', saved here' : ''}</span>`}${store.tooBig.size > 0 && html`<span class="bad">Board is full, or a task is too long to share</span>`}${epochOf(today(), '12:00', here) !== epochOf(today(), '12:00', tz()) && html`<span class="hint">Times are in ${tz().split('/').pop().replace(/_/g, ' ')} time</span>`}</div>
+    <div class="bbar"><button aria-pressed=${ui.only} onClick=${() => go({ only: !ui.only })}>Only mine</button>${store.state.me ? html`<button title="Sign out" onClick=${() => confirm('Sign out of this board?') && signout()}>${ui.me}</button>` : html`<button onClick=${() => { const n = prompt('Your name on this board', ui.me)?.trim().slice(0, 40); if (n) { ls.set('me', n); go({ me: n }); } }}>You're ${ui.me}</button>`}${!reminded() && html`<button onClick=${() => remind()}>Remind me</button>`}
+      ${store.state.unsaved && html`<span class="bad">This browser is blocking storage. Keep this page open until your changes have synced.</span>`}${store.state.status === 'offline' && html`<span class="hint">Offline${store.dirty.size ? ', saved here' : ''}</span>`}${store.tooBig.size > 0 && html`<span class="bad">Board is full, or a task is too long to share</span>`}${epochOf(today(), '12:00', here) !== epochOf(today(), '12:00', tz()) && html`<span class="hint">Times are in ${tz().split('/').pop().replace(/_/g, ' ')} time</span>`}</div>
     <div class="scroll cols"><${Column} name="Up for grabs" list=${free} empty="Nothing waiting for an owner." /><${Column} name="In progress" list=${doing} empty="Nobody has taken anything yet." /><${Column} name="Done" list=${done.slice(0, 50)} total=${done.length} empty="Finished tasks land here." /></div>
     <${Add} /><datalist id="people">${people().map(p => html`<option value=${p} />`)}</datalist>
     ${ui.toast && html`<div class="toast" role="status">${ui.toast.msg}${ui.toast.undo && html`<button onClick=${() => { const u = ui.toast.undo; go({ toast: null }); u(); }}>Undo</button>`}</div>`}</div>`;
@@ -97,5 +99,5 @@ const root = document.getElementById('app'), draw = () => render(store ? html`<$
   id = t.split('.')[0]; if (saved[id]?.startsWith(link(t))) t = saved[id]; // the owner's own device
   history.replaceState(null, '', '/board#' + link(t)); addEventListener('hashchange', () => location.reload());
   store = createStore('tack-b-' + id, `/api/b/${id}/`); store.state.key = t; if (t !== link(t)) store.state.hello = () => ({ me: ui.me }); store.onChange(draw); await store.open(); store.setKey(t); draw();
-  await store.sync(); ui.tried = true; if (!store.state.pendingAuth) save(); draw(); setInterval(draw, 30000);
+  await store.sync(); ui.tried = true; if (!store.state.pendingAuth) { save(); if (ls.get('boardPush', {})[id] && globalThis.Notification?.permission === 'granted') remind(true); } draw(); setInterval(draw, 30000);
 })();

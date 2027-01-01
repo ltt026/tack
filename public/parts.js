@@ -22,6 +22,13 @@ export async function subscribe(key) {
   if (sub?.options.applicationServerKey && b(sub.options.applicationServerKey) !== b(raw)) { await sub.unsubscribe(); sub = null; }
   return { sub: sub || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: raw }) };
 }
+/** Sign this browser up with a server, or confirm that it still is. Replaces an expired subscription. */
+export async function signUp(call, extra) {
+  const { key } = await (await call('push/key')).json(); let { sub, problem } = await subscribe(key), renewed = false; if (problem) return { problem };
+  let r = await call('push/sub', { ...sub.toJSON(), ...extra });
+  if (r.status === 410) { await sub.unsubscribe(); ({ sub, problem } = await subscribe(key)); if (problem) return { problem }; renewed = true; r = await call('push/sub', { ...sub.toJSON(), ...extra }); }
+  if (!r.ok) throw new Error('push ' + r.status); return { renewed };
+}
 
 export const I = ({ d }) => html`<svg viewBox="0 0 20 20" aria-hidden="true"><path d=${d} /></svg>`;
 export const P = { gear: 'M4 6h7M15 6h1M4 14h1M9 14h7M13 4v4M7 12v4', x: 'M5 5l10 10M15 5L5 15', plus: 'M10 4v12M4 10h12', back: 'M12 4l-6 6 6 6' };

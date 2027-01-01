@@ -1,6 +1,6 @@
 // Local AI. Runs only on a device you connect (your Mac). Other devices leave a request
 // on the task (a "want" field) and the result reaches them through normal sync.
-import { items, put, settings, local, emit, onChange, uid } from './store.js';
+import { items, put, settings, local, emit, onChange, uid, api } from './store.js';
 import { parse, steps } from './core.js';
 
 export const BROWSER_MODEL = 'Qwen3.5-2B-q4f16_1-MLC';
@@ -91,15 +91,22 @@ export async function connect(mode) {
 }
 
 // ---------- queue ----------
-let running = false; const fails = {};
+let running = false, later; const fails = {}, taken = {}, self = local.get('dev') || uid(); local.set('dev', self);
+const name = ({ i, k }) => `${i.id}/${k}/${i.v[k]}`, free = () => pending().find(j => !(taken[name(j)] > Date.now()));
+/** Ask the server whether another computer already has this job. Offline, just do it. */
+async function claim(j) {
+  const r = await api('job', { job: name(j), by: self }).then(r => r.ok ? r.json() : { mine: true }).catch(() => ({ mine: true })); if (r.mine) return true;
+  taken[name(j)] = Date.now() + Math.min(r.wait, 18e4); clearTimeout(later); later = setTimeout(run, r.wait + 500); return false;
+}
 export async function run() {
-  if (running || !ai.ready || !pending().length) return;
+  if (running || !ai.ready || !free()) return;
   running = true;
   // one window at a time, even with several open
   const go = async lock => {
     if (!lock) return;
-    for (let j; ai.ready && (j = pending()[0]);) {
+    for (let j; ai.ready && (j = free());) {
       const { i, k } = j, job = JOBS[k], tag = i.id + k;
+      if (!await claim(j)) continue; if (items.get(i.id).v[k] !== i.v[k]) continue; // answered meanwhile
       set({ busy: job.label });
       try {
         const out = await ask(job.ask(i.v), job.schema), v = items.get(i.id).v;

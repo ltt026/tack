@@ -78,3 +78,9 @@ test('ticking, adding and removing steps on two devices keeps every change', () 
   const one = C.merge(base, mk(S0, [{ ...S0[0], d: 1 }, S0[1]], 5)), two = C.merge(base, mk(S0, [S0[0], { ...S0[1], d: 1 }, S0[2], { id: 'n', t: 'new', d: 0 }], 6));
   for (const m of [C.merge(one, two), C.merge(two, one)]) assert.deepEqual(C.steps(m.v).map(s => s.id + s.d).sort(), ['a1', 'b1', 'n0']);
 });
+test('early alert, then repeats from the due time, with the day spelled out', () => {
+  const s = { tz: 'UTC', digest: '' }, v = { title: 'x', due: '2027-01-11', time: '17:00', rem: 1440, nag: 1 }, at = C.alertTimes(v, s).map(t => new Date(t).toISOString().slice(5, 16));
+  assert.deepEqual(at, ['01-10T17:00', '01-11T17:00', '01-11T17:15', '01-11T17:30', '01-11T18:00', '01-11T19:00']);
+  assert.equal(C.alertTimes({ ...v, rem: 0 }, s).length, 5);
+  assert.equal(C.dueText(v, Date.parse('2027-01-10T17:00Z'), 'UTC'), 'Due tomorrow 17:00'); assert.equal(C.dueText(v, Date.parse('2027-01-11T16:00Z'), 'UTC'), 'Due 17:00'); assert.equal(C.dueText(v, Date.parse('2027-01-01T16:00Z'), 'UTC'), 'Due 11 Jan 17:00');
+});
