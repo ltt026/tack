@@ -1,0 +1,18 @@
+build/Tack.app: replacing existing signature
+584K	build/Tack.app
+208K	build/Tack.dmg
+Built mac/build/Tack.app. Drag it to Applications, or run: open mac/build
+RESULT 
+OK   starts on the link screen
+OK   links to the server
+OK   app opens
+OK   task reaches the server
+OK   live updates arrive
+OK   status is synced
+OK   LM Studio reached without CORS
+OK   picks the small model
+OK   plan written by the model
+OK   day view opens
+OK   settings fit the app
+OK   quick add focuses the box
+menu bar:  2, window open: true
