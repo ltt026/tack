@@ -10,7 +10,11 @@ A daily review adds to this file. Tick things off, reorder or reword them freely
 
 Each one was reproduced against the current code.
 
-None known right now.
+- [ ] **Putting off a repeating task once moves it for good.** Move a Friday task to tomorrow, tick it off, and it comes back every Saturday. A daily 10:30 task put off by an hour comes back at the later time every day. Remember the original date and time when snoozing in `snooze()` in `public/app.js`, and repeat from those in `roll()` in `public/core.js`. (S)
+- [ ] **New repeats with a time can start on the wrong day.** Added on a Friday at 10:00, `every weekday 9am` starts on Saturday, and `every friday 9am` starts out already overdue. Once the day and time are known, move the first date to the next one that fits the repeat and hasn't passed, in `parse()` in `public/core.js`. (S)
+- [ ] **Quick add understands only part of some repeats.** `every other friday` doesn't repeat at all. `every mon, wed, fri` repeats on one day only. `monthly on the 1st` starts today and stays on today's date. In each case, leftover words stay in the title. The first and last are small fixes in `parse()` in `public/core.js`; several days a week needs a new repeat type in `nextDate()` too. (M)
+- [ ] **Naming today's weekday skips a week.** On a Friday morning, `pay this friday 5pm` is set for the Friday after. Use today when the word is "this", or when the time given is still ahead, in `parse()` in `public/core.js`. (S)
+- [ ] **`@5pm` is read as a person.** `call mom @5pm` waits on someone called "5pm" and sets no time. `@ 5pm` with a space works. Skip clock times when looking for a name in `parse()` in `public/core.js`. (S)
 
 ## Before v1.0.0
 
