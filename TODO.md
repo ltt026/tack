@@ -18,7 +18,7 @@ Each one was reproduced against the current code.
 
 ## Before v1.0.0
 
-The first production release: a GitHub release tagged `v1.0.0`. The automatic Mac build, tagged `mac`, doesn't count. [doitAll](https://github.com/ltt026/doitAll) waits for this release before it connects to Tack.
+The first production release: a GitHub release tagged `v1.0.0`. The automatic Mac build, tagged `mac`, doesn't count. [doitAll](https://github.com/lttjiong/doitAll) waits for this release before it connects to Tack.
 
 - [ ] **Each device has its own key.** See "Remove one lost device" under Safety. Other apps get a key the same way, so one can be removed without touching the rest
 - [ ] **A stable way for other apps to use tasks.** `/api/add` can already add one. Add reading open tasks, optionally for one list, and finishing a task by id. Keep `/api/sync` for Tack itself, so it can still change (M)

@@ -2,11 +2,11 @@
   "name": "tack",
   "version": "1.0.0",
   "description": "A small synced to-do app with reminders, action plans and local AI",
-  "author": "ltt026",
+  "author": "lttjiong",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/ltt026/tack.git"
+    "url": "git+https://github.com/lttjiong/tack.git"
   },
   "engines": {
     "node": ">=22"

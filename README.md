@@ -81,7 +81,7 @@ Anyone with the link can change or delete tasks on that board, so share it only 
 You need [Node.js](https://nodejs.org) 22 or newer, Chrome, and a free Cloudflare account.
 
 ```sh
-git clone https://github.com/ltt026/tack.git
+git clone https://github.com/lttjiong/tack.git
 cd tack
 ./setup.sh
 ```
@@ -109,7 +109,7 @@ In Tack's Settings choose **Connect LM Studio** and allow local network access w
 
 A small native window around the same app. Compared with Chrome, it reaches LM Studio without `--cors`, has a menu bar count, and adds a task from anywhere with Control Option T.
 
-**[Download Tack for Mac](https://github.com/ltt026/tack/releases/download/mac/Tack.dmg)** (macOS 13 or newer), open it and drag Tack to Applications.
+**[Download Tack for Mac](https://github.com/lttjiong/tack/releases/download/mac/Tack.dmg)** (macOS 13 or newer), open it and drag Tack to Applications.
 
 This download isn't notarized by Apple yet, so macOS blocks the first launch. Open **System Settings, Privacy & Security**, scroll down and choose **Open Anyway**. You only do this once per version.
 
